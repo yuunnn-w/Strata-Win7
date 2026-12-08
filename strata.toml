@@ -37,6 +37,7 @@ dir = "models/Qwen4-35B-A3B"
 # exe = "strata-engine.exe"
 
 # ---- 模型/权重 ----
+# native IQ pack：pack 目录 + trunk view 的 GGUF；native-dense 也必须是 trunk view。
 pack = "pack"
 native = "qwen4-35b-a3b-trunk40.gguf"
 native_dense_gguf = "qwen4-35b-a3b-trunk40.gguf"
@@ -51,6 +52,7 @@ kv = "int8"
 vram_reserve_mib = 512
 
 # ---- MTP / DFlash2 ----
+# Native (IQ) packs 必须 spec >= 2，否则引擎拒绝启动；没有 MTP 文件时会回退 lookup。
 spec = 2
 # MTP 目录（可由模型目录提供）
 # mtp = "mtp/rt"

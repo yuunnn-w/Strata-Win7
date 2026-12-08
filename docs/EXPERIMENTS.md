@@ -274,3 +274,16 @@ cublas/cudart 导入）。Analyzer 在 Git Bash 下要把 `MSYS_NO_PATHCONV=1 MS
 
 **未做**：真实 `.strata` 权重加载、显存/速度、Rust 侧 `EngineKind::Q4Lite` 与 `BGEN` 批处理协议。
 这些是 0.2.0 的后续工作；本次结论是**编译、链接与 Win7 导入路径已通**。
+
+## 2026-12-09：真实 Qwen4-35B-A3B 权重的准备与引擎启动（GPU 不可用）
+
+- ModelScope 直连（无代理）下载 `unsloth/Qwen4-35B-A3B-GGUF` 的 UD-IQ3_XXS 两片 + mmproj，总计约 29.6 GB，
+  速度约 18–30 MB/s。
+- `qwen4_split_gguf.py`：1021 张量、trunk 40（MTP 块 1 个被排除）、320 个 merged tensor 拆分。
+- `iq_pack.py --compat-bf16`：dense.bin 809 MB + index.txt + native_experts.txt；专家 blob 仍从 native GGUF 读。
+- `make_profile.py --no-base --n-layer 40 --n-expert 256`：10,240 对，81,944 B。
+- 引擎参数结论：native IQ pack 必须 `--spec >= 2`，否则：
+  `"pack-trunk40 is a native (IQ) pack: it needs --native SHARD1, --spec T (T >= 2) and --prefill CHUNK"`。
+  加 `--spec 2` 后参数校验通过，唯一的报错是 CUDA 设备不存在。
+- 本机 GPU 状态：`Get-PnpDevice` 报 `CM_PROB_PHANTOM`（RTX 3060 已不在机器上），`strata-device --list-devices`
+  输出 `(no GPU device)`。因此本次没有推理数据；GPU 恢复后用 HANDOFF §12.1.1 的 argv 直接重试。
