@@ -306,6 +306,7 @@ async fn main() -> anyhow::Result<()> {
             (Some(exe), Some(mmproj)) => Some(Arc::new(strata_server::vision::VisionService::new(
                 strata_server::vision::VisionConfig {
                     exe: exe.clone(),
+                    prefix: Vec::new(),
                     mmproj: mmproj.clone(),
                     model: settings.vision_model.clone(),
                     gpu: settings.vision_gpu,

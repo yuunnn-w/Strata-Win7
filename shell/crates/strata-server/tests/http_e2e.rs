@@ -272,3 +272,126 @@ Paris
     assert_eq!(args["city"], "Paris");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn python_exe() -> String {
+    // `where python` on Windows; the test only runs where the mock needs it.
+    let out = std::process::Command::new("where").arg("python").output();
+    if let Ok(out) = out {
+        if out.status.success() {
+            if let Some(line) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                return line.trim().to_string();
+            }
+        }
+    }
+    "python".to_string()
+}
+
+#[tokio::test]
+async fn chat_with_a_picture_sends_geni() {
+    if tokenizer_path().is_none() {
+        eprintln!("SKIP: set STRATA_QWEN4_TOKENIZER");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("strata-http-image-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // The mock reader: READY, then one SVE1 file per ENC.
+    let vision = dir.join("mock_vision.py");
+    std::fs::write(
+        &vision,
+        r#"import struct, sys
+print("READY 8 own", flush=True)
+for line in sys.stdin:
+    line = line.strip()
+    if line == "QUIT":
+        break
+    if line.startswith("ENC "):
+        _, img, out = line.split(" ", 2)
+        data = struct.pack("<5i", 0x31455653, 2, 1, 1, 8) + b"\x00" * (2 * 8 * 4)
+        open(out, "wb").write(data)
+        print("OK 2 1 1 1.0", flush=True)
+    else:
+        print("ERR unknown", flush=True)
+"#,
+    )
+    .unwrap();
+    // Record the GEN line the server sends.
+    let gen_log = dir.join("gen.txt");
+    let (script, ids_path) = mock_engine(&dir, &[9419, 494]);
+    let recorder = dir.join("mock_engine_rec.py");
+    std::fs::write(
+        &recorder,
+        format!(
+            r#"import sys
+ids = open(r"{ids}").read().split()
+log = open(r"{log}", "w")
+print("INFO version=mock", flush=True)
+print("READY 32768 stop", flush=True)
+for line in sys.stdin:
+    line = line.strip()
+    if line == "QUIT":
+        break
+    if line.startswith("GEN"):
+        log.write(line + "\n"); log.flush()
+        for i in ids:
+            print(f"T {{i}}", flush=True)
+        print(f"DONE {{len(ids)}} 3 1.0 2.0 stop 0 0 0", flush=True)
+    else:
+        print("ERR unknown", flush=True)
+"#,
+            ids = ids_path.display(),
+            log = gen_log.display()
+        ),
+    )
+    .unwrap();
+    let _ = script;
+    let tokenizer = Tokenizer::from_gguf(tokenizer_path().unwrap()).unwrap();
+    let mut cfg = strata_engine::EngineConfig::new("python");
+    cfg.args = vec![recorder.to_string_lossy().to_string()];
+    cfg.serve_flag = false;
+    let supervisor = EngineSupervisor::new(cfg);
+    let mut settings = settings();
+    settings.vision_enabled = true;
+    settings.vision_exe = Some(PathBuf::from(python_exe()));
+    settings.mmproj = Some(vision.clone());
+    settings.vision_threads = 1;
+    let vision_service = std::sync::Arc::new(strata_server::vision::VisionService::new(
+        strata_server::vision::VisionConfig {
+            exe: settings.vision_exe.clone().unwrap(),
+            prefix: vec![vision.to_string_lossy().to_string()],
+            mmproj: vision.clone(),
+            model: None,
+            gpu: false,
+            threads: 1,
+            max_tokens: 300,
+            startup_timeout: Duration::from_secs(20),
+        },
+    ));
+    let state = Arc::new(AppState::with_vision(
+        settings,
+        Some(Arc::new(tokenizer)),
+        supervisor,
+        Some(vision_service),
+    ));
+    let app = strata_server::routes::router(state);
+    let body = json!({
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+            {"type": "text", "text": "Describe."}
+        ]}],
+        "reasoning_effort": "off"
+    });
+    let response = app
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let line = std::fs::read_to_string(&gen_log).unwrap();
+    assert!(line.starts_with("GENI "), "expected GENI, got: {line}");
+    assert!(line.contains(".sve"), "the embeddings file is named: {line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -30,6 +30,8 @@ pub enum VisionError {
 #[derive(Debug, Clone)]
 pub struct VisionConfig {
     pub exe: PathBuf,
+    /// Arguments before the reader's own (a wrapper script, or a test's mock).
+    pub prefix: Vec<String>,
     pub mmproj: PathBuf,
     pub model: Option<PathBuf>,
     pub gpu: bool,
@@ -40,12 +42,13 @@ pub struct VisionConfig {
 
 impl VisionConfig {
     fn args(&self) -> Vec<String> {
-        let mut args = vec![
+        let mut args = self.prefix.clone();
+        args.extend([
             "--mmproj".into(),
             self.mmproj.display().to_string(),
             "--threads".into(),
             self.threads.to_string(),
-        ];
+        ]);
         if let Some(model) = &self.model {
             args.push("--model".into());
             args.push(model.display().to_string());
