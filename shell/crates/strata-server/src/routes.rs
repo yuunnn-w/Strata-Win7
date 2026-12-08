@@ -427,8 +427,21 @@ async fn chat_completions(
         .max(1);
 
     let image_urls = crate::vision::collect_image_urls(&req.messages);
+    let q4lite = state.settings.engine_kind == crate::engine::EngineKind::Q4Lite;
+    let mut image_paths = Vec::new();
     let embeddings = if image_urls.is_empty() {
         None
+    } else if q4lite {
+        // The .strata engine reads and encodes the pictures itself (image=<path> keys).
+        match crate::vision::write_images(&state, &image_urls).await {
+            Ok(paths) => {
+                image_paths = paths;
+                None
+            }
+            Err(e) => {
+                return err(StatusCode::BAD_REQUEST, "invalid_request_error", e.to_string(), Some("invalid_image"));
+            }
+        }
     } else {
         let Some(vision) = state.vision.clone() else {
             return err(StatusCode::BAD_REQUEST, "invalid_request_error", "this server has no vision reader configured", Some("unsupported_parameter"));
@@ -456,6 +469,7 @@ async fn chat_completions(
         stops,
         cache_prompt: req.strata_checkpoint.unwrap_or(true),
         embeddings,
+        image_paths,
     };
     let model = state.settings.model_name.clone();
     let stream = req.stream;
@@ -651,6 +665,7 @@ async fn completions(
         stops: parse_stop(req.stop.as_ref()),
         cache_prompt: true,
         embeddings: None,
+        image_paths: Vec::new(),
     };
     let request_id = format!("cmpl-{}", uuid::Uuid::new_v4().simple());
     let stream = req.stream;

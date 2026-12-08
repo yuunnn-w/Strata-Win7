@@ -1,5 +1,6 @@
 //! `strata-server`: OpenAI-compatible HTTP in front of the patched Strata engine.
 
+use strata_server::engine::EngineKind;
 use strata_server::{config, engine, routes, state};
 
 use std::collections::BTreeMap;
@@ -147,13 +148,22 @@ async fn main() -> anyhow::Result<()> {
     let model_dir = args
         .model_dir
         .or_else(|| file_cfg.as_ref().and_then(|c| c.model_dir()));
+    let engine_kind = EngineKind::parse(
+        file_cfg
+            .as_ref()
+            .and_then(|c| c.engine.kind.as_deref()),
+    );
+    let engine_exe_name = match engine_kind {
+        EngineKind::Strata => "strata-engine.exe",
+        EngineKind::Q4Lite => "strata-q4-lite.exe",
+    };
     let engine_exe = args
         .engine
         .or_else(|| file_cfg.as_ref().and_then(|c| c.engine_exe()))
         .or_else(|| {
             std::env::current_exe()
                 .ok()
-                .and_then(|p| p.parent().map(|d| d.join("strata-engine.exe")))
+                .and_then(|p| p.parent().map(|d| d.join(engine_exe_name)))
                 .filter(|p| p.exists())
         });
 
@@ -222,6 +232,7 @@ async fn main() -> anyhow::Result<()> {
         .or_else(|| file_cfg.as_ref().and_then(|c| c.first_gguf_in_model_dir()));
 
     if args.print_effective_args || args.dry_run {
+        println!("engine_kind = {}", engine_kind.as_str());
         println!("engine_exe = {}", engine_exe.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "<not set>".into()));
         print!("engine_argv =");
         for a in &engine_argv {
@@ -260,6 +271,7 @@ async fn main() -> anyhow::Result<()> {
     let supervisor = engine::EngineSupervisor::new(engine_cfg);
 
     let settings = Settings {
+        engine_kind,
         host: host.clone(),
         port,
         model_name,

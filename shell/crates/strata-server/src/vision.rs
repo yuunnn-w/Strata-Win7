@@ -244,6 +244,38 @@ pub fn collect_image_urls(messages: &[strata_chat::ChatMessage]) -> Vec<String> 
     out
 }
 
+/// Write the request's pictures to a temp directory and return the paths (q4lite encodes them).
+pub async fn write_images(state: &crate::state::AppState, urls: &[String]) -> Result<Vec<PathBuf>, VisionError> {
+    let dir = std::env::temp_dir().join(format!("strata-img-{}", std::process::id()));
+    tokio::fs::create_dir_all(&dir).await?;
+    let mut paths = Vec::with_capacity(urls.len());
+    for (i, url) in urls.iter().enumerate() {
+        match parse_image_url(url)? {
+            ImageSource::Data { mime, bytes } => {
+                if !supported_mime(&mime) {
+                    return Err(VisionError::Image(format!("unsupported image type {mime}; send PNG, JPEG, BMP or GIF")));
+                }
+                let path = dir.join(format!("in-{i}.{}", extension_for(&mime)));
+                tokio::fs::write(&path, bytes).await?;
+                paths.push(path);
+            }
+            ImageSource::Path(path) => {
+                if tokio::fs::metadata(&path).await.is_err() {
+                    return Err(VisionError::Image(format!("no such image: {}", path.display())));
+                }
+                paths.push(path);
+            }
+            ImageSource::Remote(url) => {
+                if !state.settings.allow_remote_images {
+                    return Err(VisionError::Image("remote image URLs are disabled; send a data: URL".into()));
+                }
+                return Err(VisionError::Image(format!("remote image URLs are not fetched in 0.1.0 ({url})")));
+            }
+        }
+    }
+    Ok(paths)
+}
+
 impl VisionService {
     /// Write the request's images to the reader's directory and encode them into one `SVE1` file.
     pub async fn prepare(&self, urls: &[String], allow_remote: bool) -> Result<(PathBuf, u32), VisionError> {

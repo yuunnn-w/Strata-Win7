@@ -4,7 +4,9 @@
 # 命令行 > 环境变量 > 本文件 > 内置默认。
 # 所有相对路径都相对于本文件所在目录解析。
 #
-# 0.1.0 只支持 GGUF；0.2.0 的 .strata 配置会加在 [engine] 下。
+# 0.1.0 只支持 GGUF；0.2.0 的 .strata 配置会加在 [engine]
+# Engine binary: "strata" (GGUF, 0.1.0, default) or "q4lite" (.strata, 0.2.0).
+# kind = "strata" 下。
 
 [server]
 host = "127.0.0.1"

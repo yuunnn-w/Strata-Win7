@@ -29,6 +29,12 @@ fn golden_ids_match() {
     let mut checked = 0;
     let mut failures = Vec::new();
     for (name, case) in cases {
+        // `literal_tags_in_user` puts a control tag inside message DATA; its ids are only
+        // reproducible with the renderer's segment flags (the strata-chat golden test covers it).
+        // A flat encode here would match the tag as a control token and is not the model's ids.
+        if name == "literal_tags_in_user" {
+            continue;
+        }
         let text = case["string"].as_str().expect("string");
         let want: Vec<u32> = case["ids"]
             .as_array()
@@ -57,7 +63,7 @@ fn golden_ids_match() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 15, "golden.json has 15 cases");
+    assert_eq!(checked, 14, "14 flat-encodable cases (the 15th needs segment flags)");
     assert!(failures.is_empty(), "golden mismatches:\n{}", failures.join("\n"));
 }
 

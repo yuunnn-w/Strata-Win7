@@ -25,6 +25,8 @@ pub struct GenSettings {
     pub cache_prompt: bool,
     /// A combined `SVE1` file for `GENI`; deleted when the request ends.
     pub embeddings: Option<std::path::PathBuf>,
+    /// q4lite: pictures the engine encodes itself, passed as `image=<path>` keys.
+    pub image_paths: Vec<std::path::PathBuf>,
 }
 
 #[derive(Debug)]
@@ -92,9 +94,13 @@ pub fn spawn_generation(
             }
         };
         let client = guard.client.as_mut().expect("acquire guarantees a client");
+        let mut keys = settings.sampling.engine_keys();
+        for path in &settings.image_paths {
+            keys.push(("image".to_string(), pct_encode(&path.to_string_lossy())));
+        }
         let request = GenerateRequest {
             max_new: settings.max_new,
-            sampling: settings.sampling.engine_keys(),
+            sampling: keys,
             ids,
             embeddings: settings.embeddings.clone(),
             prefill_only: false,
@@ -219,6 +225,9 @@ pub fn spawn_generation(
         if let Some(path) = settings.embeddings.clone() {
             let _ = tokio::fs::remove_file(path).await;
         }
+        for path in &settings.image_paths {
+            let _ = tokio::fs::remove_file(path).await;
+        }
 
         if let Some((finish, usage, prompt_ms, decode_ms)) = finished {
             use std::sync::atomic::Ordering::Relaxed;
@@ -263,6 +272,19 @@ pub fn spawn_generation(
         }
     });
     rx
+}
+
+/// The q4lite protocol writes picture paths with `%20`/`%25`; the engine decodes any `%XX`.
+fn pct_encode(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        match c {
+            ' ' => out.push_str("%20"),
+            '%' => out.push_str("%25"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn truncate_log(text: &str) -> String {

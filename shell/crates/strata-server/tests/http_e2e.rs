@@ -24,6 +24,7 @@ fn tokenizer_path() -> Option<PathBuf> {
 
 fn settings() -> Settings {
     Settings {
+        engine_kind: strata_server::engine::EngineKind::Strata,
         host: "127.0.0.1".into(),
         port: 0,
         model_name: "qwen4".into(),

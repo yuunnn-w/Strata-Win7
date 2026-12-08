@@ -58,6 +58,8 @@ pub struct ModelSection {
 pub struct EngineSection {
     /// Path to strata-engine.exe; not passed to the engine.
     pub exe: Option<PathBuf>,
+    /// `strata` (GGUF, default) or `q4lite` (.strata, the 0.2.0 engine).
+    pub kind: Option<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]
@@ -178,6 +180,9 @@ impl EngineSection {
     pub fn argv(&self) -> Vec<String> {
         let mut out = Vec::new();
         for (key, value) in &self.args {
+            if key == "kind" {
+                continue; // engine selection, not an engine flag
+            }
             let flag = if key.starts_with("--") {
                 key.clone()
             } else {
@@ -265,6 +270,19 @@ enabled = true
 exe = "strata-vision.exe"
 mmproj = "mmproj-BF16.gguf"
 "#;
+
+    #[test]
+    fn engine_kind_is_not_an_engine_flag() {
+        let cfg: FileConfig = toml::from_str(r#"
+[engine]
+kind = "q4lite"
+model = "m.strata"
+"#).unwrap();
+        let argv = cfg.engine.argv();
+        assert!(!argv.iter().any(|a| a == "--kind"));
+        assert!(argv.contains(&"--model".to_string()));
+        assert_eq!(cfg.engine.kind.as_deref(), Some("q4lite"));
+    }
 
     #[test]
     fn parses_and_builds_argv() {

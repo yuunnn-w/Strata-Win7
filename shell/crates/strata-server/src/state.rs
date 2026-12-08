@@ -10,11 +10,12 @@ use serde::Serialize;
 use strata_tokenizer::Tokenizer;
 use tokio::sync::{Mutex, Semaphore};
 
-use crate::engine::EngineSupervisor;
+use crate::engine::{EngineKind, EngineSupervisor};
 use crate::vision::VisionService;
 
 #[derive(Debug, Clone)]
 pub struct Settings {
+    pub engine_kind: EngineKind,
     pub host: String,
     pub port: u16,
     pub model_name: String,

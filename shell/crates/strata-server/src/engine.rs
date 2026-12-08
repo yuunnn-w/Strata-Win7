@@ -12,6 +12,31 @@ use std::time::{Duration, Instant};
 use strata_engine::{EngineClient, EngineConfig, EngineError};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+/// Which engine binary serves the model.  `Strata` is the GGUF engine of 0.1.0; `Q4Lite` is the
+/// `.strata` engine of 0.2.0.  The line protocol is the same for `GEN`/`T`/`DONE`; pictures differ
+/// (`GENI` for strata, `image=<path>` keys for q4lite).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineKind {
+    Strata,
+    Q4Lite,
+}
+
+impl EngineKind {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(str::to_ascii_lowercase).as_deref() {
+            Some("q4lite") | Some("q4-lite") | Some("strata-q4-lite") => Self::Q4Lite,
+            _ => Self::Strata,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strata => "strata",
+            Self::Q4Lite => "q4lite",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineState {
     Unloaded,
