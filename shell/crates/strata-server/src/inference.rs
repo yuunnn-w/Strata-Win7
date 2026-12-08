@@ -123,6 +123,10 @@ impl StopMatcher {
         for stop in &self.stops {
             let max = stop.len().min(self.pending.len());
             for n in (1..=max).rev() {
+                // A stop word may be multi-byte; never slice it inside a character.
+                if !stop.is_char_boundary(n) {
+                    continue;
+                }
                 if self.pending.ends_with(&stop[..n]) {
                     hold = hold.max(n);
                     break;
@@ -363,6 +367,9 @@ impl StreamSplitter {
 fn longest_suffix_that_is_prefix(text: &str, tag: &str) -> usize {
     let max = tag.len().min(text.len());
     for n in (1..=max).rev() {
+        if !tag.is_char_boundary(n) {
+            continue;
+        }
         if text.ends_with(&tag[..n]) {
             return n;
         }
@@ -383,6 +390,18 @@ mod tests {
         assert_eq!(m.push("er:"), "");
         assert_eq!(m.hit(), Some("\nUser:"));
         assert_eq!(m.flush(), "");
+    }
+
+    #[test]
+    fn stop_matcher_survives_multibyte_stops() {
+        // A stop word of several UTF-8 bytes must never be sliced mid-character.
+        let mut m = StopMatcher::new(vec!["。".into(), "🐍".into()]);
+        assert_eq!(m.push("你好"), "你好");
+        assert_eq!(m.push("。rest"), "");
+        assert_eq!(m.hit(), Some("。"));
+        let mut m = StopMatcher::new(vec!["🐍".into()]);
+        assert_eq!(m.push("a🐍b"), "a");
+        assert_eq!(m.hit(), Some("🐍"));
     }
 
     #[test]

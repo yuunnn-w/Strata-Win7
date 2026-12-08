@@ -27,6 +27,8 @@ pub struct GenSettings {
     pub embeddings: Option<std::path::PathBuf>,
     /// q4lite: pictures the engine encodes itself, passed as `image=<path>` keys.
     pub image_paths: Vec<std::path::PathBuf>,
+    /// The rendered prompt, for the monitor's request detail (truncated on record).
+    pub prompt_text: String,
 }
 
 #[derive(Debug)]
@@ -94,6 +96,7 @@ pub fn spawn_generation(
             }
         };
         let client = guard.client.as_mut().expect("acquire guarantees a client");
+        let prompt_text = settings.prompt_text.clone();
         let mut keys = settings.sampling.engine_keys();
         for path in &settings.image_paths {
             keys.push(("image".to_string(), pct_encode(&path.to_string_lossy())));
@@ -263,7 +266,7 @@ pub fn spawn_generation(
                     tok_s: if decode_ms > 0.0 { usage.completion_tokens as f64 * 1000.0 / decode_ms } else { 0.0 },
                     finish: finish.as_str().to_string(),
                     error: None,
-                    input: String::new(),
+                    input: truncate_log(&prompt_text),
                     output: truncate_log(&logged_output),
                     reasoning: truncate_log(&logged_reasoning),
                     response: String::new(),

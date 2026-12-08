@@ -29,6 +29,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/props", get(props))
         .route("/v1/status", get(status))
         .route("/metrics", get(metrics))
+        .route("/metrics/prometheus", get(prometheus))
+        .route("/slots", get(slots))
         .route("/api/requests", get(requests))
         .route("/settings", get(settings_get).post(settings_post))
         .route("/mcp", get(mcp))
@@ -230,8 +232,116 @@ fn metrics_snapshot(state: &AppState) -> MetricsSnapshot {
     }
 }
 
-async fn metrics(State(state): State<Arc<AppState>>) -> Json<MetricsSnapshot> {
-    Json(metrics_snapshot(&state))
+async fn metrics(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let m = metrics_snapshot(&state);
+    let loaded = state.engine.state() == crate::engine::EngineState::Ready;
+    let active = state.metrics.active.load(Ordering::Relaxed);
+    let log = state.requests.lock().await;
+    let requests: Vec<serde_json::Value> = log
+        .iter()
+        .take(12)
+        .map(|r| {
+            json!({
+                "id": r.id, "time": r.started, "path": r.endpoint, "stream": r.stream,
+                "state": r.state, "finish": r.finish,
+                "prompt_tokens": r.prompt_tokens, "reused": r.cached_tokens,
+                "output_tokens": r.completion_tokens,
+                "prompt_ms": r.prompt_ms, "decode_ms": r.decode_ms,
+                "decode_tok_s": r.tok_s,
+                "duration_s": (r.prompt_ms + r.decode_ms) / 1000.0,
+                "error": r.error,
+            })
+        })
+        .collect();
+    Json(json!({
+        "time": now_unix(),
+        "engine": {
+            "model": state.settings.model_name,
+            "max_context": state.settings.ctx,
+            "images": state.settings.vision_enabled && state.settings.mmproj.is_some(),
+            "version": crate::UPSTREAM_VERSION,
+            "state": if loaded { "loaded" } else { "unloaded" },
+            "kind": state.settings.engine_kind.as_str(),
+        },
+        "live": {
+            "state": if active > 0 { "generating" } else if loaded { "idle" } else { "unloaded" },
+            "queued": (state.settings.max_queue - state.queue.available_permits()) as u64,
+            "phase": if active > 0 { "decode" } else { "idle" },
+            "elapsed_s": state.started.elapsed().as_secs_f64(),
+        },
+        "requests": requests,
+        "totals": {
+            "requests": m.requests_total,
+            "prompt_tokens": m.prompt_tokens,
+            "reused": m.cached_tokens,
+            "output_tokens": m.completion_tokens,
+            "prompt_ms": m.prefill_ms,
+            "decode_ms": m.decode_ms,
+        },
+        "hardware": {},
+        "hardware_static": {},
+        "history": {"tok_s": []},
+        "conversation_cache": {"enabled": false},
+        "metrics": m,
+    }))
+}
+
+async fn prometheus(State(state): State<Arc<AppState>>) -> axum::response::Response {
+    let m = metrics_snapshot(&state);
+    let loaded = state.engine.state() == crate::engine::EngineState::Ready;
+    let active = state.metrics.active.load(Ordering::Relaxed);
+    let text = format!(
+        "# HELP llamacpp:prompt_tokens_total Prompt tokens read
+# TYPE llamacpp:prompt_tokens_total counter
+llamacpp:prompt_tokens_total {}
+# TYPE llamacpp:tokens_predicted_total counter
+llamacpp:tokens_predicted_total {}
+# TYPE llamacpp:prompt_tokens_seconds gauge
+llamacpp:prompt_tokens_seconds {}
+# TYPE llamacpp:predicted_tokens_seconds gauge
+llamacpp:predicted_tokens_seconds {}
+# TYPE llamacpp:requests_processing gauge
+llamacpp:requests_processing {}
+# TYPE llamacpp:requests_deferred gauge
+llamacpp:requests_deferred {}
+# TYPE strata:requests_total counter
+strata:requests_total {}
+# TYPE strata:requests_failed_total counter
+strata:requests_failed_total {}
+# TYPE strata:cancelled_total counter
+strata:cancelled_total {}
+# TYPE strata:model_loaded gauge
+strata:model_loaded {}
+",
+        m.prompt_tokens,
+        m.completion_tokens,
+        m.prefill_tok_s,
+        m.decode_tok_s,
+        active,
+        (state.settings.max_queue - state.queue.available_permits()) as u64,
+        m.requests_total,
+        m.requests_failed,
+        m.cancelled,
+        if loaded { 1 } else { 0 },
+    );
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+        text,
+    )
+        .into_response()
+}
+
+async fn slots(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let loaded = state.engine.state() == crate::engine::EngineState::Ready;
+    let active = state.metrics.active.load(Ordering::Relaxed);
+    let log = state.requests.lock().await;
+    let prompt = log.front().map(|r| r.prompt_tokens).unwrap_or(0);
+    Json(json!([{
+        "id": 0,
+        "n_ctx": state.settings.ctx,
+        "is_processing": loaded && active > 0,
+        "n_prompt_tokens": prompt,
+    }]))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -347,15 +457,17 @@ fn encode_prompt(
     messages: &[ChatMessage],
     tools: Option<&[serde_json::Value]>,
     options: &RenderOptions,
-) -> Result<Vec<u32>, strata_chat::ChatError> {
+) -> Result<(Vec<u32>, String), strata_chat::ChatError> {
     let rendered = render(messages, tools, options)?;
-    Ok(rendered.encode_with(|text, allow_special| {
+    let text = rendered.text();
+    let ids = rendered.encode_with(|segment, allow_special| {
         if allow_special {
-            tokenizer.encode(text, true)
+            tokenizer.encode(segment, true)
         } else {
-            tokenizer.encode_data(text)
+            tokenizer.encode_data(segment)
         }
-    }))
+    });
+    Ok((ids, text))
 }
 
 async fn chat_completions(
@@ -406,8 +518,8 @@ async fn chat_completions(
         reasoning_effort: req.reasoning_effort.clone(),
         preserve_thinking: req.preserve_thinking,
     };
-    let ids = match encode_prompt(&tokenizer, &req.messages, tools, &options) {
-        Ok(ids) => ids,
+    let (ids, prompt_text) = match encode_prompt(&tokenizer, &req.messages, tools, &options) {
+        Ok(v) => v,
         Err(e) => return err(StatusCode::BAD_REQUEST, "invalid_request_error", e.to_string(), None),
     };
     let prompt_len = ids.len() as u32;
@@ -470,6 +582,7 @@ async fn chat_completions(
         cache_prompt: req.strata_checkpoint.unwrap_or(true),
         embeddings,
         image_paths,
+        prompt_text,
     };
     let model = state.settings.model_name.clone();
     let stream = req.stream;
@@ -666,6 +779,7 @@ async fn completions(
         cache_prompt: true,
         embeddings: None,
         image_paths: Vec::new(),
+        prompt_text: prompt.clone(),
     };
     let request_id = format!("cmpl-{}", uuid::Uuid::new_v4().simple());
     let stream = req.stream;

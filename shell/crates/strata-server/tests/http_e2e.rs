@@ -115,6 +115,7 @@ async fn chat_non_streaming_uses_the_real_tokenizer() {
     std::fs::create_dir_all(&dir).unwrap();
     let (state, _) = state_with_mock(&dir, "Hello from the mock engine!");
     let app = strata_server::routes::router(state);
+    let probe = app.clone();
     let body = json!({
         "model": "qwen4-alias",
         "messages": [{"role": "user", "content": "Say hi"}],
@@ -135,6 +136,17 @@ async fn chat_non_streaming_uses_the_real_tokenizer() {
     assert_eq!(json["choices"][0]["finish_reason"], "stop");
     assert!(json["usage"]["prompt_tokens"].as_u64().unwrap() > 0);
     assert_eq!(json["usage"]["completion_tokens"], 6);
+    // The monitor's request log keeps the rendered prompt for this request.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let logged = probe
+        .oneshot(Request::get("/api/requests").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let logged = body_json(logged).await;
+    let first = &logged["requests"][0];
+    let input = first["input"].as_str().unwrap_or("");
+    assert!(input.contains("<|im_start|>user"), "request log input: {input:?}");
+    assert_eq!(first["usage"]["completion_tokens"], 6);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
