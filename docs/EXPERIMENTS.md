@@ -214,3 +214,36 @@ GetSystemCpuSetInformation
   - `STOP` 后 `DONE cancel`，下一个请求正常；
   - `VRAM` 命令返回 `expert_slots/expert_cache_mib/vram_free_mib`。
 - 该实验尚未运行；完成后把命令、输出片段、引擎版本记录到本节。
+
+## 2026-12-09：Win7 三个二进制的 CRT/API 审计（M2 收尾）
+
+**目标**：确认 `strata.exe`、`strata-vision.exe`、`strata-server.exe` 在 Win7 SP1 上可加载。
+
+**链接方式**
+
+- `strata.exe`：CMake 构建时通过 `-DCMAKE_EXE_LINKER_FLAGS` 注入
+  `/LIBPATH:<assets>/win7/vc-ltl/x64 /NODEFAULTLIB:kernel32.lib <YY_Thunks_for_Win7.obj> kernel32.lib`。
+- `strata-vision.exe`：同上，另加 `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`（静态 C++ 运行库）。
+  /MD 时它仍导入 `MSVCP140.dll`；改成 /MT 后消失。
+- `strata-server.exe`：nightly + `-Z build-std=std,panic_abort --target x86_64-win7-windows-msvc`，
+  `build.rs` 在 `STRATA_WIN7_LTL=1` 时注入同样的链接参数。
+
+**结果（dumpbin /imports）**
+
+| 二进制 | 导入 DLL |
+|---|---|
+| `strata.exe` | KERNEL32, ADVAPI32, cublas64_11, cudart64_110, msvcrt |
+| `strata-vision.exe` | KERNEL32, msvcrt |
+| `strata-server.exe` | KERNEL32, ADVAPI32, WS2_32, ntdll, msvcrt |
+
+无 `api-ms-win-*`、无 UCRT、无 `VCRUNTIME140`/`MSVCP140`。`win7_audit.py` findings 为空；
+`YY.Depends.Analyzer /Target:6.1.7600 /IgnoreReady` 的 KERNEL32 段没有条目（只列出无法分析的
+cublas/cudart 导入）。Analyzer 在 Git Bash 下要把 `MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'`
+置上，否则 `/Target:` 会被当成路径。
+
+**CPU Sets**：0005 补丁后，`dumpbin /imports | findstr CpuSet` 无输出；回退的
+`GetThreadGroupAffinity` 路径用独立 cl 程序验证过（pin core 2 → mask 0x4 → 恢复 0xffffff）。
+
+**Web/HTTP**：真实 Qwen4 tokenizer（fixture GGUF）+ Python mock 引擎的 5 个 axum e2e 测试通过：
+非流式、SSE、思考/正文分离、工具调用、health/models。Playwright 驱动真实 Chrome 打开
+`http://127.0.0.1:8099/` 与 `/monitor.html`：无 JS 错误，能发消息并显示回复。

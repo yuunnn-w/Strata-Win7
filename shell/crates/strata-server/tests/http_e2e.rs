@@ -199,3 +199,75 @@ async fn health_and_models_are_available() {
     assert!(ids.contains(&"qwen4-alias"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn chat_splits_reasoning_from_content() {
+    if tokenizer_path().is_none() {
+        eprintln!("SKIP: set STRATA_QWEN4_TOKENIZER");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("strata-http-think-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (state, _) = state_with_mock(&dir, "Weighing it.</think>Sunny.");
+    let app = strata_server::routes::router(state);
+    let body = json!({
+        "messages": [{"role": "user", "content": "Weather?"}]
+    });
+    let response = app
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["choices"][0]["message"]["reasoning_content"], "Weighing it.");
+    assert_eq!(json["choices"][0]["message"]["content"], "Sunny.");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn chat_returns_tool_calls() {
+    if tokenizer_path().is_none() {
+        eprintln!("SKIP: set STRATA_QWEN4_TOKENIZER");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("strata-http-tool-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let answer = "<tool_call>
+<function=get_weather>
+<parameter=city>
+Paris
+</parameter>
+</function>
+</tool_call>";
+    let (state, _) = state_with_mock(&dir, answer);
+    let app = strata_server::routes::router(state);
+    let body = json!({
+        "messages": [{"role": "user", "content": "Weather in Paris?"}],
+        "reasoning_effort": "off",
+        "tools": [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object",
+            "properties": {"city": {"type": "string"}}}}}]
+    });
+    let response = app
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["choices"][0]["finish_reason"], "tool_calls");
+    let call = &json["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(call["type"], "function");
+    assert_eq!(call["function"]["name"], "get_weather");
+    let args: Value = serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(args["city"], "Paris");
+    let _ = std::fs::remove_dir_all(&dir);
+}
