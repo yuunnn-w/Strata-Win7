@@ -1,0 +1,258 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - id: check
+        run: |
+          if [ "${{ vars.WIN7_CI_ENABLED }}" = "false" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Win7 CI is disabled until a patched upstream is pushed."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  patch-check:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify UPSTREAM.lock and patch series
+        run: python tools/patch_doctor.py --check --workdir .upstream
+      - name: Upload patch doctor log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: patch-doctor
+          path: .upstream/patch_doctor.log
+          if-no-files-found: ignore
+
+  test-shell:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shell
+      - name: Tests (unit + protocol + HTTP e2e)
+        working-directory: shell
+        run: cargo test --locked
+
+  tokenizer-golden:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch the Qwen4 tokenizer files (13 MB, not weights)
+        run: |
+          mkdir -p .research/qwen4-tokenizer
+          base=https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/main/tokenizer-compat
+          for f in tokenizer.json chat_template.jinja; do
+            curl -fsSL "$base/$f" -o ".research/qwen4-tokenizer/$f"
+          done
+      - name: Build the tokenizer fixture GGUF
+        run: |
+          python tools/make_tokenizer_gguf.py \
+            --tokenizer .research/qwen4-tokenizer/tokenizer.json \
+            --template .research/qwen4-tokenizer/chat_template.jinja \
+            --out .research/qwen4-tokenizer/qwen4-tokenizer.gguf
+      - name: Golden vectors (15 renderings, 15 id lists)
+        working-directory: shell
+        env:
+          STRATA_QWEN4_TOKENIZER: ${{ github.workspace }}/.research/qwen4-tokenizer/qwen4-tokenizer.gguf
+        run: |
+          cargo test -p strata-tokenizer --test qwen4_golden
+          cargo test -p strata-chat --test qwen4_golden
+
+  build-shell:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shell
+      - name: Build (modern CRT; the Win7 build is build-shell-win7)
+        working-directory: shell
+        run: cargo build --release --locked
+
+  build-shell-win7:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Win7 shell (nightly, build-std, VC-LTL5 + YY-Thunks)
+        run: powershell -ExecutionPolicy Bypass -File tools/build-shell.ps1 -Win7
+      - name: Audit the Win7 shell
+        run: python tools/win7_audit.py --engine shell/target/x86_64-win7-windows-msvc/release/strata-server.exe --out build/audit-shell
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shell-win7
+          path: shell/target/x86_64-win7-windows-msvc/release/strata-server.exe
+          if-no-files-found: error
+
+  build-engine:
+    needs: [guard, patch-check]
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build engine
+        run: powershell -ExecutionPolicy Bypass -File tools/build-engine.ps1 -Configuration Release
+      - name: Device probe (RTX 3060)
+        run: powershell -ExecutionPolicy Bypass -File tools/run-engine.ps1 -Exe build/engine/strata-device.exe -Args --list-devices
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-build
+          path: |
+            build/engine/strata.exe
+            build/engine/strata-device.exe
+          if-no-files-found: error
+
+  build-vision:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build vision encoder
+        run: powershell -ExecutionPolicy Bypass -File tools/build-vision.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vision-build
+          path: build/vision/bin/strata-vision.exe
+          if-no-files-found: error
+
+  win7-audit:
+    needs: [guard, build-engine, build-vision, build-shell-win7]
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-build
+          path: build/engine
+      - uses: actions/download-artifact@v4
+        with:
+          name: vision-build
+          path: build/vision/bin
+      - uses: actions/download-artifact@v4
+        with:
+          name: shell-win7
+          path: build/shell
+      - name: Audit imports and run YY.Depends.Analyzer
+        run: |
+          python tools/win7_audit.py --engine build/engine/strata.exe --out build/audit
+          python tools/win7_audit.py --engine build/vision/bin/strata-vision.exe --out build/audit-vision
+          python tools/win7_audit.py --engine build/shell/strata-server.exe --out build/audit-shell
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: win7-audit
+          path: build/audit
+          if-no-files-found: ignore
+
+  test-web:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shell
+      - name: Build the server
+        working-directory: shell
+        run: cargo build --release --locked
+      - name: Serve and drive the page
+        run: |
+          cd shell
+          ./target/release/strata-server --no-config --allow-no-tokenizer --port 8099 \
+            --engine-does-not-exist-placeholder >/dev/null 2>&1 &
+          sleep 2
+          cd ../web
+          npm init -y >/dev/null
+          npm i playwright-core --silent
+          node ../tools/web_smoke.js http://127.0.0.1:8099/
+
+  package:
+    needs: [guard, build-engine, build-vision, build-shell-win7]
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-build
+          path: build/engine
+      - uses: actions/download-artifact@v4
+        with:
+          name: shell-win7
+          path: build/shell
+      - uses: actions/download-artifact@v4
+        with:
+          name: vision-build
+          path: build/vision/bin
+      - name: Package
+        run: powershell -ExecutionPolicy Bypass -File tools/package.ps1 -EngineBuild build/engine -ShellExe build/shell/strata-server.exe -VisionExe build/vision/bin/strata-vision.exe -Out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win7-package
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-win7.')
+    needs: [guard, package, win7-audit]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: win7-package
+          path: dist
+      - name: Publish and keep 4 latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/*.zip \
+            --title "Strata (Win7 / CUDA 11.4 / sm_86) ${{ github.ref_name }}" \
+            --notes-file docs/RELEASE_NOTES_TEMPLATE.md
+          gh release list --limit 100 --json tagName,createdAt \
+            | jq -r 'sort_by(.createdAt) | reverse | .[4:] | .[].tagName' \
+            | xargs -r -n1 gh release delete --yes --cleanup-tag

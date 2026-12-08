@@ -1,0 +1,741 @@
+//! HTTP routing: OpenAI endpoints, admin/monitor endpoints, the static web page.
+
+use std::convert::Infallible;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+
+use strata_chat::{render, ChatMessage, RenderOptions};
+
+use crate::api::*;
+use crate::generation::{now_unix, queue_permit, spawn_generation, GenSettings, OutEvent};
+use crate::inference::{Finish, Sampling};
+use crate::state::AppState;
+
+pub fn router(state: Arc<AppState>) -> Router {
+    let api = Router::new()
+        .route("/health", get(health))
+        .route("/v1/health", get(health))
+        .route("/v1/models", get(models))
+        .route("/props", get(props))
+        .route("/v1/status", get(status))
+        .route("/metrics", get(metrics))
+        .route("/api/requests", get(requests))
+        .route("/settings", get(settings_get).post(settings_post))
+        .route("/mcp", get(mcp))
+        .route("/load", post(load))
+        .route("/unload", post(unload))
+        .route("/v1/load", post(load))
+        .route("/v1/unload", post(unload))
+        .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/completions", post(completions));
+
+    let mut app = api;
+    if let Some(web) = state.web_dir() {
+        if web.is_dir() {
+            // The page's links are written as `web/...` (the upstream server serves the project root),
+            // so the same directory is mounted at /web and at / for `/` and `/monitor.html`.
+            let index = web.join("index.html");
+            let root = tower_http::services::ServeDir::new(&web)
+                .append_index_html_on_directories(true)
+                .fallback(tower_http::services::ServeFile::new(index));
+            app = app
+                .nest_service("/web", tower_http::services::ServeDir::new(&web))
+                .fallback_service(root);
+        }
+    }
+    app.with_state(state)
+}
+
+fn err(status: StatusCode, kind: &'static str, message: impl Into<String>, code: Option<&str>) -> Response {
+    (status, Json(ErrorBody::new(kind, message, code))).into_response()
+}
+
+fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if state.settings.api_keys.is_empty() {
+        return Ok(());
+    }
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_string);
+    let xkey = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let given = bearer.or(xkey);
+    match given {
+        Some(key) if state.settings.api_keys.iter().any(|k| k == &key) => Ok(()),
+        Some(_) => Err(err(StatusCode::UNAUTHORIZED, "authentication_error", "invalid API key", None)),
+        None => Err(err(
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            "missing API key: send Authorization: Bearer <key> or x-api-key",
+            None,
+        )),
+    }
+}
+
+fn engine_health(state: &AppState) -> EngineHealth {
+    let st = state.engine.state();
+    let info_version = None;
+    EngineHealth {
+        mode: "gguf",
+        state: match st {
+            crate::engine::EngineState::Unloaded => "unloaded",
+            crate::engine::EngineState::Loading => "loading",
+            crate::engine::EngineState::Ready => "ready",
+            crate::engine::EngineState::Failed => "failed",
+        },
+        ready: st == crate::engine::EngineState::Ready,
+        context: state.settings.ctx,
+        queue_depth: (state.settings.max_queue - state.queue.available_permits()) as u32,
+        version: info_version,
+        last_error: None,
+    }
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
+    let mut engine = engine_health(&state);
+    engine.last_error = state.engine.last_error().await;
+    let vision_on = state.settings.vision_enabled
+        && state.settings.mmproj.is_some()
+        && state.settings.vision_exe.as_ref().is_some_and(|p| p.is_file());
+    Json(HealthResponse {
+        status: if engine.ready { "ok" } else { "degraded" },
+        model: state.settings.model_name.clone(),
+        family: "qwen4",
+        images: vision_on,
+        image_generation: false,
+        thinking: true,
+        engine,
+        vision: VisionHealth {
+            enabled: vision_on,
+            reader: "cpu",
+            mmproj: state.settings.mmproj.as_ref().map(|p| p.display().to_string()),
+            gpu: state.settings.vision_gpu,
+        },
+        uptime_s: state.started.elapsed().as_secs(),
+    })
+}
+
+async fn settings_get() -> Json<serde_json::Value> {
+    // The page only needs to know whether its per-client settings are shared server-wide; 0.1.0 keeps them local.
+    Json(json!({"shared": false}))
+}
+
+async fn settings_post(Json(_body): Json<serde_json::Value>) -> Json<serde_json::Value> {
+    Json(json!({"shared": false}))
+}
+
+async fn mcp() -> Json<serde_json::Value> {
+    // No MCP servers in 0.1.0; the page hides its tool lab when the list is empty.
+    Json(json!({"servers": [], "tools": []}))
+}
+
+async fn models(State(state): State<Arc<AppState>>) -> Json<ModelList> {
+    let created = now_unix();
+    let mut data = vec![ModelCard {
+        id: state.settings.model_name.clone(),
+        object: "model",
+        created,
+        owned_by: "strata-win7",
+    }];
+    for alias in &state.settings.model_aliases {
+        data.push(ModelCard {
+            id: alias.clone(),
+            object: "model",
+            created,
+            owned_by: "strata-win7",
+        });
+    }
+    Json(ModelList {
+        object: "list",
+        data,
+    })
+}
+
+async fn props(State(state): State<Arc<AppState>>) -> Json<PropsResponse> {
+    Json(PropsResponse {
+        model_name: state.settings.model_name.clone(),
+        model_dir: state.settings.model_dir.as_ref().map(|p| p.display().to_string()),
+        context: state.settings.ctx,
+        server_version: env!("CARGO_PKG_VERSION"),
+        strata_version: crate::UPSTREAM_VERSION,
+        engine_version: None,
+        cuda: "11.4",
+        arch: "sm_86",
+        thinking: true,
+        vision: state.settings.vision_enabled && state.settings.mmproj.is_some(),
+        config: state.settings.config_path.as_ref().map(|p| p.display().to_string()),
+        engine_args: state.settings.engine_args,
+        tokenizer: state.tokenizer.as_ref().map(|t| TokenizerInfo {
+            pre: t.pre().to_string(),
+            vocab: t.len(),
+            eos: t.eos_ids().to_vec(),
+        }),
+    })
+}
+
+async fn status(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let mut engine = engine_health(&state);
+    engine.last_error = state.engine.last_error().await;
+    let loaded = engine.ready;
+    let active = state.metrics.active.load(Ordering::Relaxed);
+    Json(json!({
+        "model": state.settings.model_name,
+        "loaded": loaded,
+        "auto_load": true,
+        "activity": {"in_flight": active, "queued": 0},
+        "engine": engine,
+        "queue": {
+            "capacity": state.settings.max_queue,
+            "available": state.queue.available_permits(),
+            "waiting": (state.settings.max_queue - state.queue.available_permits()) as usize,
+        },
+        "metrics": metrics_snapshot(&state),
+    }))
+}
+
+fn metrics_snapshot(state: &AppState) -> MetricsSnapshot {
+    let m = &state.metrics;
+    let prompt = m.prompt_tokens.load(Ordering::Relaxed);
+    let completion = m.completion_tokens.load(Ordering::Relaxed);
+    let prefill_ms = m.prefill_ms.load(Ordering::Relaxed);
+    let decode_ms = m.decode_ms.load(Ordering::Relaxed);
+    MetricsSnapshot {
+        requests_total: m.requests_total.load(Ordering::Relaxed),
+        requests_ok: m.requests_ok.load(Ordering::Relaxed),
+        requests_failed: m.requests_failed.load(Ordering::Relaxed),
+        cancelled: m.cancelled.load(Ordering::Relaxed),
+        rejected: m.rejected.load(Ordering::Relaxed),
+        active: m.active.load(Ordering::Relaxed),
+        prompt_tokens: prompt,
+        completion_tokens: completion,
+        cached_tokens: m.cached_tokens.load(Ordering::Relaxed),
+        decode_ms,
+        prefill_ms,
+        decode_tok_s: if decode_ms > 0 { completion as f64 * 1000.0 / decode_ms as f64 } else { 0.0 },
+        prefill_tok_s: if prefill_ms > 0 { prompt as f64 * 1000.0 / prefill_ms as f64 } else { 0.0 },
+    }
+}
+
+async fn metrics(State(state): State<Arc<AppState>>) -> Json<MetricsSnapshot> {
+    Json(metrics_snapshot(&state))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RequestsQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    id: Option<String>,
+}
+
+fn record_json(r: &crate::state::RequestRecord) -> serde_json::Value {
+    let wall = if r.decode_ms + r.prompt_ms > 0.0 {
+        (r.decode_ms + r.prompt_ms) / 1000.0
+    } else {
+        0.0
+    };
+    json!({
+        "id": r.id,
+        "path": r.endpoint,
+        "model": r.model,
+        "state": r.state,
+        "stream": r.stream,
+        "started_at": r.started,
+        "wallclock_s": wall,
+        "load_s": 0.0,
+        "queue_s": 0.0,
+        "first_token_s": r.prompt_ms / 1000.0,
+        "usage": {
+            "prompt_tokens": r.prompt_tokens,
+            "completion_tokens": r.completion_tokens,
+            "total_tokens": r.prompt_tokens + r.completion_tokens,
+        },
+        "timings": {"predicted_per_second": r.tok_s, "prompt_per_second": if r.prompt_ms > 0.0 { r.prompt_tokens as f64 * 1000.0 / r.prompt_ms } else { 0.0 }},
+        "response_format": "text",
+        "finish_reason": r.finish,
+        "error": r.error.as_ref().map(|m| json!({"message": m})),
+        "input": r.input,
+        "output": r.output,
+        "reasoning": r.reasoning,
+    })
+}
+
+async fn requests(State(state): State<Arc<AppState>>, Query(q): Query<RequestsQuery>) -> Json<serde_json::Value> {
+    let limit = q.limit.unwrap_or(state.settings.request_log).min(1000);
+    let log = state.requests.lock().await;
+    if let Some(id) = q.id {
+        if let Some(r) = log.iter().find(|r| r.id == id) {
+            return Json(record_json(r));
+        }
+        return Json(json!({"error": {"message": "no such request"}}));
+    }
+    let loaded = state.engine.state() == crate::engine::EngineState::Ready;
+    Json(json!({
+        "loaded": loaded,
+        "auto_load": true,
+        "requests": log.iter().take(limit).map(record_json).collect::<Vec<_>>(),
+    }))
+}
+
+async fn load(State(state): State<Arc<AppState>>) -> Response {
+    match state.engine.load().await {
+        Ok(()) => Json(json!({"status": "loaded", "context": state.settings.ctx})).into_response(),
+        Err(e) => err(StatusCode::SERVICE_UNAVAILABLE, "engine_unavailable", e.to_string(), None),
+    }
+}
+
+async fn unload(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    state.engine.unload().await;
+    Json(json!({"status": "unloaded"}))
+}
+
+fn model_allowed(state: &AppState, model: Option<&str>) -> bool {
+    match model {
+        None | Some("") => true,
+        Some(m) => m == state.settings.model_name || state.settings.model_aliases.iter().any(|a| a == m),
+    }
+}
+
+fn parse_stop(stop: Option<&serde_json::Value>) -> Vec<String> {
+    match stop {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(serde_json::Value::String(s)) => vec![s.clone()],
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn sampling_from_chat(req: &ChatRequest) -> Sampling {
+    Sampling {
+        temperature: req.temperature,
+        top_p: req.top_p,
+        top_k: req.top_k,
+        min_p: req.min_p,
+        presence_penalty: req.presence_penalty,
+        frequency_penalty: req.frequency_penalty,
+        repetition_penalty: req.repetition_penalty,
+        penalty_last_n: req.penalty_last_n,
+        seed: req.seed,
+        logprobs: if req.logprobs.unwrap_or(false) {
+            Some(req.top_logprobs.unwrap_or(0).min(20))
+        } else {
+            None
+        },
+        allowed_ids: None,
+    }
+}
+
+fn encode_prompt(
+    tokenizer: &strata_tokenizer::Tokenizer,
+    messages: &[ChatMessage],
+    tools: Option<&[serde_json::Value]>,
+    options: &RenderOptions,
+) -> Result<Vec<u32>, strata_chat::ChatError> {
+    let rendered = render(messages, tools, options)?;
+    Ok(rendered.encode_with(|text, allow_special| {
+        if allow_special {
+            tokenizer.encode(text, true)
+        } else {
+            tokenizer.encode_data(text)
+        }
+    }))
+}
+
+async fn chat_completions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ChatRequest>,
+) -> Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
+    if !model_allowed(&state, req.model.as_deref()) {
+        return err(StatusCode::NOT_FOUND, "invalid_request_error", format!("model {:?} not found", req.model.unwrap_or_default()), Some("model_not_found"));
+    }
+    if let Some(n) = req.n {
+        if n > 1 {
+            return err(StatusCode::BAD_REQUEST, "invalid_request_error", "n > 1 is not supported; send one request per choice", Some("unsupported_parameter"));
+        }
+    }
+    let Some(tokenizer) = state.tokenizer.clone() else {
+        return err(StatusCode::SERVICE_UNAVAILABLE, "server_error", "no tokenizer is loaded (set model.tokenizer_gguf)", None);
+    };
+    let effort = req.reasoning_effort.as_deref().or_else(|| {
+        req.chat_template_kwargs
+            .as_ref()
+            .and_then(|v| v.get("reasoning_effort"))
+            .and_then(|v| v.as_str())
+    });
+    let enable_thinking = req.enable_thinking.or_else(|| {
+        req.chat_template_kwargs
+            .as_ref()
+            .and_then(|v| v.get("enable_thinking"))
+            .and_then(|v| v.as_bool())
+    });
+    let effort = match strata_chat::normalize_effort(enable_thinking, effort) {
+        Ok(e) => e,
+        Err(e) => {
+            return err(StatusCode::BAD_REQUEST, "invalid_request_error", e.to_string(), Some("invalid_value"));
+        }
+    };
+    let thinking = effort != "off";
+    let tools = match req.tools.as_ref() {
+        Some(serde_json::Value::Array(items)) => Some(items.as_slice()),
+        _ => None,
+    };
+    let options = RenderOptions {
+        add_generation_prompt: true,
+        enable_thinking,
+        reasoning_effort: req.reasoning_effort.clone(),
+        preserve_thinking: req.preserve_thinking,
+    };
+    let ids = match encode_prompt(&tokenizer, &req.messages, tools, &options) {
+        Ok(ids) => ids,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "invalid_request_error", e.to_string(), None),
+    };
+    let prompt_len = ids.len() as u32;
+    if prompt_len >= state.settings.ctx {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            format!("prompt is {prompt_len} tokens, at or beyond the {}-token context", state.settings.ctx),
+            Some("context_length_exceeded"),
+        );
+    }
+    let max_new = req
+        .max_completion_tokens
+        .or(req.max_tokens)
+        .unwrap_or_else(|| (state.settings.ctx - prompt_len).min(8192))
+        .min(state.settings.ctx - prompt_len)
+        .max(1);
+
+    let image_urls = crate::vision::collect_image_urls(&req.messages);
+    let embeddings = if image_urls.is_empty() {
+        None
+    } else {
+        let Some(vision) = state.vision.clone() else {
+            return err(StatusCode::BAD_REQUEST, "invalid_request_error", "this server has no vision reader configured", Some("unsupported_parameter"));
+        };
+        match vision.prepare(&image_urls, state.settings.allow_remote_images).await {
+            Ok((path, tokens)) => {
+                tracing::info!(images = image_urls.len(), tokens, "images encoded");
+                Some(path)
+            }
+            Err(e) => {
+                return err(StatusCode::BAD_REQUEST, "invalid_request_error", e.to_string(), Some("invalid_image"));
+            }
+        }
+    };
+    let permit = match queue_permit(&state).await {
+        Ok(p) => p,
+        Err((status, kind, msg)) => return err(status, kind, msg, Some("queue_full")),
+    };
+    let request_id = format!("chatcmpl-{}", uuid::Uuid::new_v4().simple());
+    let stops = parse_stop(req.stop.as_ref());
+    let settings = GenSettings {
+        max_new,
+        sampling: sampling_from_chat(&req),
+        thinking,
+        stops,
+        cache_prompt: req.strata_checkpoint.unwrap_or(true),
+        embeddings,
+    };
+    let model = state.settings.model_name.clone();
+    let stream = req.stream;
+    let include_usage = req.stream_options.map(|o| o.include_usage).unwrap_or(false);
+    state.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    state.metrics.active.fetch_add(1, Ordering::Relaxed);
+    let mut rx = spawn_generation(
+        Arc::clone(&state),
+        ids,
+        settings,
+        request_id.clone(),
+        "/v1/chat/completions",
+        stream,
+    );
+    drop(permit);
+
+    if !stream {
+        let mut content = String::new();
+        let mut reasoning = String::new();
+        let mut calls: Vec<ResponseToolCall> = Vec::new();
+        let mut finish = Finish::Stop;
+        let mut usage = Usage::new(prompt_len as u64, 0, 0);
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                OutEvent::Content(t) => content.push_str(&t),
+                OutEvent::Reasoning(t) => reasoning.push_str(&t),
+                OutEvent::ToolCall(c) => calls.push(c),
+                OutEvent::Done { finish: f, usage: u, .. } => {
+                    finish = f;
+                    usage = u;
+                    break;
+                }
+                OutEvent::Error { status, kind, message, code } => {
+                    state.metrics.requests_failed.fetch_add(1, Ordering::Relaxed);
+                    state.metrics.active.fetch_sub(1, Ordering::Relaxed);
+                    return err(status, kind, message, code);
+                }
+            }
+        }
+        state.metrics.active.fetch_sub(1, Ordering::Relaxed);
+        let message = AssistantMessage {
+            role: "assistant",
+            content: if content.is_empty() && !calls.is_empty() { None } else { Some(content) },
+            reasoning_content: if reasoning.is_empty() { None } else { Some(reasoning) },
+            tool_calls: if calls.is_empty() { None } else { Some(calls) },
+        };
+        return Json(ChatResponse {
+            id: request_id,
+            object: "chat.completion",
+            created: now_unix(),
+            model,
+            choices: vec![ChatChoice {
+                index: 0,
+                message,
+                finish_reason: finish.as_str(),
+            }],
+            usage,
+        })
+        .into_response();
+    }
+
+    let created = now_unix();
+    let id = request_id.clone();
+    let model2 = model.clone();
+    let event_stream = async_stream::stream! {
+        let mut sent_role = false;
+        let mut sent_finish: Option<Finish> = None;
+        let mut usage = Usage::new(prompt_len as u64, 0, 0);
+        let mut tool_index = 0u32;
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                OutEvent::Reasoning(text) => {
+                    let mut delta = Delta::default();
+                    if !sent_role {
+                        delta.role = Some("assistant");
+                        sent_role = true;
+                    }
+                    delta.reasoning_content = Some(text);
+                    yield sse_json(&ChatChunk { id: id.clone(), object: "chat.completion.chunk", created, model: model2.clone(), choices: vec![ChunkChoice { index: 0, delta, finish_reason: None }], usage: None });
+                }
+                OutEvent::Content(text) => {
+                    let mut delta = Delta::default();
+                    if !sent_role {
+                        delta.role = Some("assistant");
+                        sent_role = true;
+                    }
+                    delta.content = Some(text);
+                    yield sse_json(&ChatChunk { id: id.clone(), object: "chat.completion.chunk", created, model: model2.clone(), choices: vec![ChunkChoice { index: 0, delta, finish_reason: None }], usage: None });
+                }
+                OutEvent::ToolCall(call) => {
+                    let i = tool_index;
+                    tool_index += 1;
+                    let delta = Delta {
+                        role: if sent_role { None } else { Some("assistant") },
+                        tool_calls: Some(vec![ToolCallDelta {
+                            index: i,
+                            id: Some(call.id),
+                            kind: Some("function"),
+                            function: Some(FunctionDelta {
+                                name: Some(call.function.name),
+                                arguments: Some(call.function.arguments),
+                            }),
+                        }]),
+                        ..Delta::default()
+                    };
+                    sent_role = true;
+                    yield sse_json(&ChatChunk { id: id.clone(), object: "chat.completion.chunk", created, model: model2.clone(), choices: vec![ChunkChoice { index: 0, delta, finish_reason: None }], usage: None });
+                }
+                OutEvent::Done { finish, usage: u, .. } => {
+                    usage = u;
+                    sent_finish = Some(finish);
+                    break;
+                }
+                OutEvent::Error { message, .. } => {
+                    let body = ErrorBody::new("engine_error", message, None);
+                    yield Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&body).unwrap_or_default()));
+                    sent_finish = Some(Finish::Error);
+                    break;
+                }
+            }
+        }
+        if !sent_role {
+            yield sse_json(&ChatChunk { id: id.clone(), object: "chat.completion.chunk", created, model: model2.clone(), choices: vec![ChunkChoice { index: 0, delta: Delta { role: Some("assistant"), ..Delta::default() }, finish_reason: None }], usage: None });
+        }
+        let finish = sent_finish.unwrap_or(Finish::Stop);
+        yield sse_json(&ChatChunk { id: id.clone(), object: "chat.completion.chunk", created, model: model2.clone(), choices: vec![ChunkChoice { index: 0, delta: Delta::default(), finish_reason: Some(finish.as_str()) }], usage: None });
+        if include_usage {
+            yield sse_json(&ChatChunk { id: id.clone(), object: "chat.completion.chunk", created, model: model2.clone(), choices: vec![], usage: Some(usage) });
+        }
+        yield Ok(Event::default().data("[DONE]"));
+        state.metrics.active.fetch_sub(1, Ordering::Relaxed);
+    };
+
+    Sse::new(event_stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(10)).text("keep-alive"))
+        .into_response()
+}
+
+fn sse_json<T: serde::Serialize>(value: &T) -> Result<Event, Infallible> {
+    let data = serde_json::to_string(value).unwrap_or_else(|_| "{}".into());
+    Ok(Event::default().data(data))
+}
+
+async fn completions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<CompletionRequest>,
+) -> Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
+    if !model_allowed(&state, req.model.as_deref()) {
+        return err(StatusCode::NOT_FOUND, "invalid_request_error", "model not found", Some("model_not_found"));
+    }
+    let Some(tokenizer) = state.tokenizer.clone() else {
+        return err(StatusCode::SERVICE_UNAVAILABLE, "server_error", "no tokenizer is loaded", None);
+    };
+    let prompt = match &req.prompt {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) if items.iter().all(|v| v.is_string()) => {
+            items.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("\n")
+        }
+        _ => {
+            return err(StatusCode::BAD_REQUEST, "invalid_request_error", "prompt must be a string (one request per prompt)", Some("unsupported_parameter"));
+        }
+    };
+    let ids = tokenizer.encode(&prompt, true);
+    let prompt_len = ids.len() as u32;
+    if prompt_len >= state.settings.ctx {
+        return err(StatusCode::BAD_REQUEST, "invalid_request_error", "prompt is longer than the context", Some("context_length_exceeded"));
+    }
+    let max_new = req.max_tokens.unwrap_or_else(|| (state.settings.ctx - prompt_len).min(4096)).min(state.settings.ctx - prompt_len).max(1);
+    let permit = match queue_permit(&state).await {
+        Ok(p) => p,
+        Err((status, kind, msg)) => return err(status, kind, msg, Some("queue_full")),
+    };
+    let settings = GenSettings {
+        max_new,
+        sampling: Sampling {
+            temperature: req.temperature,
+            top_p: req.top_p,
+            top_k: req.top_k,
+            min_p: req.min_p,
+            presence_penalty: req.presence_penalty,
+            frequency_penalty: req.frequency_penalty,
+            repetition_penalty: req.repetition_penalty,
+            penalty_last_n: req.penalty_last_n,
+            seed: req.seed,
+            logprobs: req.logprobs,
+            allowed_ids: None,
+        },
+        thinking: false,
+        stops: parse_stop(req.stop.as_ref()),
+        cache_prompt: true,
+        embeddings: None,
+    };
+    let request_id = format!("cmpl-{}", uuid::Uuid::new_v4().simple());
+    let stream = req.stream;
+    let include_usage = req.stream_options.map(|o| o.include_usage).unwrap_or(false);
+    state.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    state.metrics.active.fetch_add(1, Ordering::Relaxed);
+    let mut rx = spawn_generation(Arc::clone(&state), ids, settings, request_id.clone(), "/v1/completions", stream);
+    drop(permit);
+
+    if !stream {
+        let mut text = String::new();
+        let mut finish = Finish::Stop;
+        let mut usage = Usage::new(prompt_len as u64, 0, 0);
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                OutEvent::Content(t) => text.push_str(&t),
+                OutEvent::Done { finish: f, usage: u, .. } => {
+                    finish = f;
+                    usage = u;
+                    break;
+                }
+                OutEvent::Error { status, kind, message, code } => {
+                    state.metrics.requests_failed.fetch_add(1, Ordering::Relaxed);
+                    state.metrics.active.fetch_sub(1, Ordering::Relaxed);
+                    return err(status, kind, message, code);
+                }
+                _ => {}
+            }
+        }
+        state.metrics.active.fetch_sub(1, Ordering::Relaxed);
+        return Json(CompletionResponse {
+            id: request_id,
+            object: "text_completion",
+            created: now_unix(),
+            model: state.settings.model_name.clone(),
+            choices: vec![CompletionChoice {
+                index: 0,
+                text,
+                finish_reason: finish.as_str(),
+            }],
+            usage,
+        })
+        .into_response();
+    }
+
+    let created = now_unix();
+    let id = request_id.clone();
+    let model = state.settings.model_name.clone();
+    let event_stream = async_stream::stream! {
+        let mut usage = Usage::new(prompt_len as u64, 0, 0);
+        let mut sent_finish: Option<Finish> = None;
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                OutEvent::Content(text) => {
+                    yield sse_json(&CompletionChunk {
+                        id: id.clone(), object: "text_completion", created, model: model.clone(),
+                        choices: vec![CompletionChunkChoice { index: 0, text, finish_reason: None }], usage: None,
+                    });
+                }
+                OutEvent::Done { finish, usage: u, .. } => {
+                    usage = u;
+                    sent_finish = Some(finish);
+                    break;
+                }
+                OutEvent::Error { message, .. } => {
+                    let body = ErrorBody::new("engine_error", message, None);
+                    yield Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&body).unwrap_or_default()));
+                    sent_finish = Some(Finish::Error);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let finish = sent_finish.unwrap_or(Finish::Stop);
+        yield sse_json(&CompletionChunk {
+            id: id.clone(), object: "text_completion", created, model: model.clone(),
+            choices: vec![CompletionChunkChoice { index: 0, text: String::new(), finish_reason: Some(finish.as_str()) }], usage: None,
+        });
+        if include_usage {
+            yield sse_json(&CompletionChunk { id: id.clone(), object: "text_completion", created, model: model.clone(), choices: vec![], usage: Some(usage) });
+        }
+        yield Ok(Event::default().data("[DONE]"));
+        state.metrics.active.fetch_sub(1, Ordering::Relaxed);
+    };
+    Sse::new(event_stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(10)).text("keep-alive"))
+        .into_response()
+}

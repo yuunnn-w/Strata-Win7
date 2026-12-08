@@ -1,0 +1,34 @@
+Subject: GDN movmatrix fallback for CUDA 11.4 ptxas
+Upstream-Area: engine/src/prefill/gdn_tc.cuh
+Guard: CUDART_VERSION < 11080
+Why: ptxas 11.4 does not know movmatrix.sync.aligned.m8n8.trans.b16 (PTX 7.8).
+Remove-When: the toolkit is 11.8 or newer.
+
+diff --git a/engine/src/prefill/gdn_tc.cuh b/engine/src/prefill/gdn_tc.cuh
+index 121183fd1..ed6effdec 100644
+--- a/engine/src/prefill/gdn_tc.cuh
++++ b/engine/src/prefill/gdn_tc.cuh
+@@ -168,9 +168,23 @@ __device__ __forceinline__ void gtc_mma3_f16(float (&c)[4], const uint32_t (&ah)
+ }
+ __device__ __forceinline__ uint32_t gtc_movm_trans(uint32_t x) {
+ #if STRATA_GDN_TC_SM80
++#if defined(CUDART_VERSION) && CUDART_VERSION < 11080
++    // CUDA 11.4's ptxas predates movmatrix.sync.aligned.m8n8.trans.b16: the same 8x8 b16 transpose through two shuffles.
++    // Lane l's source register holds (row l / 4, columns 2 (l % 4) and 2 (l % 4) + 1); a transposed lane wants two
++    // values from rows 2 (l % 4) and 2 (l % 4) + 1 at column l / 4.
++    const int lane = threadIdx.x & 31;
++    const int col = lane >> 2, r0 = 2 * (lane & 3), r1 = r0 + 1;
++    const int src0 = r0 * 4 + (col >> 1), src1 = r1 * 4 + (col >> 1);
++    const uint32_t x0 = __shfl_sync(0xffffffffu, x, src0);
++    const uint32_t x1 = __shfl_sync(0xffffffffu, x, src1);
++    const uint32_t v0 = (col & 1) ? (x0 >> 16) : (x0 & 0xffffu);
++    const uint32_t v1 = (col & 1) ? (x1 >> 16) : (x1 & 0xffffu);
++    return v0 | (v1 << 16);
++#else
+     uint32_t y;
+     asm volatile("movmatrix.sync.aligned.m8n8.trans.b16 %0, %1;" : "=r"(y) : "r"(x));
+     return y;
++#endif
+ #else
+     (void) x; __trap(); return 0u;
+ #endif

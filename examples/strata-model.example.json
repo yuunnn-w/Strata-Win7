@@ -1,0 +1,20 @@
+{
+  "model_name": "qwen4-35b-a3b",
+  "engine": {
+    "pack": "pack",
+    "native": "qwen4-35b-a3b-trunk40.gguf",
+    "native_dense_gguf": "qwen4-35b-a3b-trunk40.gguf",
+    "ple_gguf": "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+    "expert_profile": "expert-profile.bin",
+    "expert_cache": "auto",
+    "prefill": 4096,
+    "max_context": 32768,
+    "kv": "int8",
+    "spec": 2,
+    "vram_reserve_mib": 512
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080
+  }
+}

@@ -1,0 +1,22 @@
+# Win7 二进制资产锁定
+#
+# 由 tools/fetch-assets.ps1 读取并校验。请勿在未更新 SHA256 的情况下替换文件。
+# 版本为 2026-12-08 的最新 release；更新时同时更新 URL 与 SHA256。
+
+[vc_ltl]
+version = "5.3.1"
+url = "https://github.com/Chuyu-Team/VC-LTL5/releases/download/v5.3.1/VC-LTL-Binary.7z"
+sha256 = "7a18799ed3aa84a225610a5447a56bc534c5c98ccb8dec05caba0e3f633431ad"
+extract = "TargetPlatform/6.0.6000.0/lib/x64/{libucrt.lib,libvcruntime.lib,ucrt.lib,vcruntime.lib}"
+
+[yy_thunks]
+version = "1.2.1"
+url = "https://github.com/Chuyu-Team/YY-Thunks/releases/download/v1.2.1/YY-Thunks-Objs.zip"
+sha256 = "36b6cf1f8f9ac0d05863140d20d8ca70a796775e520fed2842667b517a867f52"
+extract = "objs/x64/YY_Thunks_for_Win7.obj"
+
+[yy_depends]
+version = "1.2.1"
+note = "YY.Depends.Analyzer.exe 与 Config/ 在 YY-Thunks-Lib.zip 中；Objs.zip 也带 Analyzer"
+url = "https://github.com/Chuyu-Team/YY-Thunks/releases/download/v1.2.1/YY-Thunks-Lib.zip"
+sha256 = "585d796229737c59251235d6fab76164f5690d1b0a04e8fd403cfb91f0387668"

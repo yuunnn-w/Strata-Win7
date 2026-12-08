@@ -1,0 +1,155 @@
+name: weekly
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: weekly
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - id: check
+        run: |
+          if [ "${{ vars.WIN7_CI_ENABLED }}" = "false" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Win7 CI is disabled; weekly build skipped."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  upstream:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      same: ${{ steps.check.outputs.same }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - id: check
+        run: |
+          set +e
+          python tools/upstream_check.py --lock UPSTREAM.lock --fail-on-drift
+          code=$?
+          if [ $code -eq 0 ]; then
+            echo "same=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "same=false" >> "$GITHUB_OUTPUT"
+          echo "::error::Upstream Strata changed; Win7 patches need a manual rebase."
+          exit $code
+      - name: Disable CI and open an issue on drift
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.CI_ADMIN_TOKEN }}
+        run: |
+          gh variable set WIN7_CI_ENABLED --body false
+          gh issue create \
+            --title "[CI] Upstream Strata changed; Win7 patches need rebase" \
+            --body "UPSTREAM.lock no longer matches the latest upstream tag. Weekly CI is disabled until a local update is pushed. See docs/CI.md section 3." || true
+
+  build-engine:
+    needs: [guard, upstream]
+    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.same == 'true'
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - run: powershell -ExecutionPolicy Bypass -File tools/build-engine.ps1 -Configuration Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weekly-engine
+          path: build/engine/strata.exe
+          if-no-files-found: error
+
+  build-vision:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - run: powershell -ExecutionPolicy Bypass -File tools/build-vision.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weekly-vision
+          path: build/vision/bin/strata-vision.exe
+          if-no-files-found: error
+
+  audit:
+    needs: [guard, build-engine, build-vision]
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-engine
+          path: build/engine
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-vision
+          path: build/vision/bin
+      - run: |
+          python tools/win7_audit.py --engine build/engine/strata.exe --out build/audit
+          python tools/win7_audit.py --engine build/vision/bin/strata-vision.exe --out build/audit-vision
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weekly-audit
+          path: build/audit
+          if-no-files-found: ignore
+
+  build-shell:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Win7 shell (nightly, build-std, VC-LTL5 + YY-Thunks)
+        run: powershell -ExecutionPolicy Bypass -File tools/build-shell.ps1 -Win7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weekly-shell
+          path: shell/target/x86_64-win7-windows-msvc/release/strata-server.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [guard, audit, build-vision, build-shell]
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: [self-hosted, windows, cuda114]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-engine
+          path: build/engine
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-shell
+          path: build/shell
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-vision
+          path: build/vision/bin
+      - name: Package
+        run: powershell -ExecutionPolicy Bypass -File tools/package.ps1 -EngineBuild build/engine -ShellExe build/shell/strata-server.exe -VisionExe build/vision/bin/strata-vision.exe -Out dist
+      - name: Publish (only if this pin has no release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Select-String -Path UPSTREAM.lock -Pattern '^product_version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $tag = "v$version-win7.${{ github.run_number }}"
+          $exists = gh release list --limit 100 --json tagName | ConvertFrom-Json | ForEach-Object { $_.tagName } | Select-String -Pattern "^v$version-win7\." -Quiet
+          if ($exists) { Write-Host "A release for $version already exists; skipping."; exit 0 }
+          gh release create $tag dist/*.zip --title "Strata $version (Win7 / CUDA 11.4 / sm_86) weekly" --notes-file docs/RELEASE_NOTES_TEMPLATE.md
+          gh release list --limit 100 --json tagName,createdAt | ConvertFrom-Json | Sort-Object createdAt -Descending | Select-Object -Skip 4 | ForEach-Object { gh release delete $_.tagName --yes --cleanup-tag }

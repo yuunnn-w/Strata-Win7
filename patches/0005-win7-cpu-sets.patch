@@ -1,0 +1,567 @@
+Subject: Windows 7 CPU Sets fallback (dynamic loading + reversible group affinity)
+Upstream-Area: engine/src/kernels/cpu/pool_affinity_win.hpp, engine/src/hy4flash_gguf/cpu/pool_affinity_win.hpp, engine/include/strata/kernels/cpu/pool.hpp, engine/include/strata/hy4flash_gguf/cpu/pool.hpp, engine/src/kernels/cpu/pool.cpp, engine/src/hy4flash_gguf/cpu/pool.cpp, engine/src/program/generate.cpp, engine/src/kernels/cpu/pool_affinity_test.cpp
+Guard: STRATA_WIN7_CPU_AFFINITY=0 (opt-out) / Windows 7 lacks the Win10 CPU Sets exports
+Why: GetSystemCpuSetInformation and GetThreadSelectedCpuSets/SetThreadSelectedCpuSets are Windows 10
+     exports. A static import makes the Windows 7 loader refuse strata.exe before main. They are now
+     resolved with GetProcAddress, and where missing the host thread is pinned with a reversible hard
+     group affinity (GetThreadGroupAffinity/SetThreadGroupAffinity, Windows Vista+). Windows 10+
+     keeps the CPU Sets path byte-for-byte. The batch path's helper-thread moves use the same helpers.
+Remove-When: the engine drops the CPU Sets path, or Windows 7 support is dropped.
+
+diff --git a/engine/include/strata/hy4flash_gguf/cpu/pool.hpp b/engine/include/strata/hy4flash_gguf/cpu/pool.hpp
+index 395f9ac55..371846a43 100644
+--- a/engine/include/strata/hy4flash_gguf/cpu/pool.hpp
++++ b/engine/include/strata/hy4flash_gguf/cpu/pool.hpp
+@@ -162,6 +162,11 @@ std::vector<int> physical_cores(bool skip_first, PoolAffinity affinity = PoolAff
+ struct ThreadAffinity {
+ #if defined(_WIN32)
+     std::vector<unsigned long> cpu_sets;
++    /// Windows 7 fallback (no CPU Sets): the thread's hard GROUP_AFFINITY before the pin, kept as plain
++    /// integers so this header needs no windows.h.  `group_valid` is false when CPU Sets did the pin.
++    unsigned short group = 0;
++    unsigned long long group_mask = 0;
++    bool group_valid = false;
+ #else
+     std::vector<unsigned long> mask;
+ #endif
+@@ -170,9 +175,16 @@ struct ThreadAffinity {
+ 
+ /// Selects one encoded processor for the caller; Windows CPU Sets respect existing hard-affinity limits.
+ /// Restore on the same calling thread. Pool-owned workers use hard group affinity instead.
++/// Windows 7 (no CPU Sets) pins with a reversible group affinity instead (STRATA_WIN7_CPU_AFFINITY=0 off).
+ ThreadAffinity pin_current_thread(int core);
+ void restore_thread_affinity(const ThreadAffinity& previous);
+ 
++/// Whether this system has the Windows 10 CPU Sets (false on Windows 7, or with STRATA_WIN7_CPU_AFFINITY=0).
++/// The batch path's helper-thread moves use the three calls below; each is a no-op returning false where unavailable.
++bool cpu_sets_supported();
++bool current_thread_cpu_sets(std::vector<unsigned long>& ids);
++bool set_current_thread_cpu_sets(const std::vector<unsigned long>& ids);
++
+ /// STRATA_NUMA_SPLIT's decision for a pool (see `ExpertPool`'s NodeSync).  `1` splits on the real NUMA nodes of
+ /// the pinned threads (Linux, exactly 2 nodes); `test` splits by thread index (thread j -> slice j % 2) with no real
+ /// node, for the parity test.
+diff --git a/engine/include/strata/kernels/cpu/pool.hpp b/engine/include/strata/kernels/cpu/pool.hpp
+index aa4b49da3..6660793ff 100644
+--- a/engine/include/strata/kernels/cpu/pool.hpp
++++ b/engine/include/strata/kernels/cpu/pool.hpp
+@@ -156,6 +156,11 @@ std::vector<int> physical_cores(bool skip_first, PoolAffinity affinity = PoolAff
+ struct ThreadAffinity {
+ #if defined(_WIN32)
+     std::vector<unsigned long> cpu_sets;
++    /// Windows 7 fallback (no CPU Sets): the thread's hard GROUP_AFFINITY before the pin, kept as plain
++    /// integers so this header needs no windows.h.  `group_valid` is false when CPU Sets did the pin.
++    unsigned short group = 0;
++    unsigned long long group_mask = 0;
++    bool group_valid = false;
+ #else
+     std::vector<unsigned long> mask;
+ #endif
+@@ -164,9 +169,16 @@ struct ThreadAffinity {
+ 
+ /// Selects one encoded processor for the caller; Windows CPU Sets respect existing hard-affinity limits.
+ /// Restore on the same calling thread. Pool-owned workers use hard group affinity instead.
++/// Windows 7 (no CPU Sets) pins with a reversible group affinity instead (STRATA_WIN7_CPU_AFFINITY=0 off).
+ ThreadAffinity pin_current_thread(int core);
+ void restore_thread_affinity(const ThreadAffinity& previous);
+ 
++/// Whether this system has the Windows 10 CPU Sets (false on Windows 7, or with STRATA_WIN7_CPU_AFFINITY=0).
++/// The batch path's helper-thread moves use the three calls below; each is a no-op returning false where unavailable.
++bool cpu_sets_supported();
++bool current_thread_cpu_sets(std::vector<unsigned long>& ids);
++bool set_current_thread_cpu_sets(const std::vector<unsigned long>& ids);
++
+ /// STRATA_NUMA_SPLIT's decision for a pool (see `ExpertPool`'s NodeSync).  `1` splits on the real NUMA nodes of
+ /// the pinned threads (Linux, exactly 2 nodes); `test` splits by thread index (thread j -> slice j % 2) with no real
+ /// node, for the parity test.
+diff --git a/engine/src/hy4flash_gguf/cpu/pool.cpp b/engine/src/hy4flash_gguf/cpu/pool.cpp
+index c8f69a2f7..ded84e484 100644
+--- a/engine/src/hy4flash_gguf/cpu/pool.cpp
++++ b/engine/src/hy4flash_gguf/cpu/pool.cpp
+@@ -646,13 +646,28 @@ ThreadAffinity pin_current_thread(int core) {
+     if (core < 0) return {};
+ #if defined(_WIN32)
+     ThreadAffinity previous;
+-    ULONG target = 0;
+-    if (!detail::get_thread_cpu_sets(previous.cpu_sets) || !detail::cpu_set_for_core(core, target) ||
+-        !SetThreadSelectedCpuSets(GetCurrentThread(), &target, 1)) {
+-        std::fprintf(stderr, "strata cpu pool: host CPU Set selection for processor %d failed: %lu; previous placement kept\n",
++    if (detail::cpu_sets_available()) {
++        ULONG target = 0;
++        if (!detail::get_thread_cpu_sets(previous.cpu_sets) || !detail::cpu_set_for_core(core, target) ||
++            !detail::set_thread_cpu_set(target)) {
++            std::fprintf(stderr, "strata cpu pool: host CPU Set selection for processor %d failed: %lu; previous placement kept\n",
++                         core, (unsigned long) GetLastError());
++            return {};
++        }
++        previous.valid = true;
++        return previous;
++    }
++    // Windows 7: no CPU Sets.  Pin with a hard group affinity and keep what the thread had, so the
++    // restore is exact; this is the same mechanism the pool workers already use there.
++    GROUP_AFFINITY before{};
++    if (!detail::get_thread_group_affinity(before) || !detail::set_thread_group_affinity_core(core, -1)) {
++        std::fprintf(stderr, "strata cpu pool: host group affinity for processor %d failed: %lu; previous placement kept\n",
+                      core, (unsigned long) GetLastError());
+         return {};
+     }
++    previous.group = before.Group;
++    previous.group_mask = (unsigned long long) before.Mask;
++    previous.group_valid = true;
+     previous.valid = true;
+     return previous;
+ #else
+@@ -671,10 +686,18 @@ ThreadAffinity pin_current_thread(int core) {
+ void restore_thread_affinity(const ThreadAffinity& previous) {
+     if (!previous.valid) return;
+ #if defined(_WIN32)
++    if (previous.group_valid) {
++        GROUP_AFFINITY before{};
++        before.Group = previous.group;
++        before.Mask = (KAFFINITY) previous.group_mask;
++        if (!detail::restore_thread_group_affinity(before))
++            std::fprintf(stderr, "strata cpu pool: host group affinity restoration failed: %lu\n",
++                         (unsigned long) GetLastError());
++        return;
++    }
+     // Clearing an originally empty selection restores process-default/all-group eligibility without
+     // turning the caller's implicit Windows 11 affinity into an explicit single-group hard mask.
+-    if (!SetThreadSelectedCpuSets(GetCurrentThread(), previous.cpu_sets.empty() ? nullptr : previous.cpu_sets.data(),
+-                                 (ULONG) previous.cpu_sets.size()))
++    if (!detail::set_thread_cpu_sets(previous.cpu_sets))
+         std::fprintf(stderr, "strata cpu pool: host CPU Set restoration failed: %lu\n",
+                      (unsigned long) GetLastError());
+ #else
+@@ -684,6 +707,32 @@ void restore_thread_affinity(const ThreadAffinity& previous) {
+ #endif
+ }
+ 
++bool cpu_sets_supported() {
++#if defined(_WIN32)
++    return detail::cpu_sets_available();
++#else
++    return false;
++#endif
++}
++
++bool current_thread_cpu_sets(std::vector<unsigned long>& ids) {
++#if defined(_WIN32)
++    return detail::get_thread_cpu_sets(ids);
++#else
++    (void) ids;
++    return false;
++#endif
++}
++
++bool set_current_thread_cpu_sets(const std::vector<unsigned long>& ids) {
++#if defined(_WIN32)
++    return detail::set_thread_cpu_sets(ids);
++#else
++    (void) ids;
++    return false;
++#endif
++}
++
+ namespace {
+ std::atomic<const ExpertPool*> g_diag_pool{nullptr};
+ void diag_active_pool(std::FILE* f) {
+diff --git a/engine/src/hy4flash_gguf/cpu/pool_affinity_win.hpp b/engine/src/hy4flash_gguf/cpu/pool_affinity_win.hpp
+index a7dbf93e6..b362ce204 100644
+--- a/engine/src/hy4flash_gguf/cpu/pool_affinity_win.hpp
++++ b/engine/src/hy4flash_gguf/cpu/pool_affinity_win.hpp
+@@ -8,10 +8,56 @@
+ 
+ #include <cstdio>
+ #include <cstddef>
++#include <cstdlib>
+ #include <vector>
+ 
+ namespace strata::hy4_flash::cpu::detail {
+ 
++// WINDOWS 7 HAS NO CPU SETS.  GetSystemCpuSetInformation / GetThreadSelectedCpuSets / SetThreadSelectedCpuSets
++// are Windows 10 exports; importing them statically makes the Windows 7 loader refuse the whole process
++// ("entry point ... could not be located").  They are therefore resolved at run time, and where they are
++// missing the host thread is pinned with the older hard group affinity instead (STRATA_WIN7_CPU_AFFINITY=0
++// turns that fallback off, which is the A/B arm).  Windows 10+ keeps the CPU Sets path unchanged.
++struct CpuSetApi {
++    using GetSystemCpuSetInformationFn = BOOL(WINAPI*)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
++    using GetThreadSelectedCpuSetsFn = BOOL(WINAPI*)(HANDLE, PULONG, ULONG, PULONG);
++    using SetThreadSelectedCpuSetsFn = BOOL(WINAPI*)(HANDLE, const ULONG*, ULONG);
++    GetSystemCpuSetInformationFn get_system = nullptr;
++    GetThreadSelectedCpuSetsFn get_thread = nullptr;
++    SetThreadSelectedCpuSetsFn set_thread = nullptr;
++    bool available() const { return get_system != nullptr && get_thread != nullptr && set_thread != nullptr; }
++};
++
++inline const CpuSetApi& cpu_set_api() {
++    static const CpuSetApi api = [] {
++        CpuSetApi a;
++        HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
++        if (kernel32 == nullptr) kernel32 = LoadLibraryW(L"kernel32.dll");
++        if (kernel32 != nullptr) {
++            a.get_system = reinterpret_cast<CpuSetApi::GetSystemCpuSetInformationFn>(
++                reinterpret_cast<void*>(GetProcAddress(kernel32, "GetSystemCpuSetInformation")));
++            a.get_thread = reinterpret_cast<CpuSetApi::GetThreadSelectedCpuSetsFn>(
++                reinterpret_cast<void*>(GetProcAddress(kernel32, "GetThreadSelectedCpuSets")));
++            a.set_thread = reinterpret_cast<CpuSetApi::SetThreadSelectedCpuSetsFn>(
++                reinterpret_cast<void*>(GetProcAddress(kernel32, "SetThreadSelectedCpuSets")));
++        }
++        return a;
++    }();
++    return api;
++}
++
++// Whether the host should use CPU Sets.  False on Windows 7 and on STRATA_WIN7_CPU_AFFINITY=0 (the A/B that
++// keeps the old placement); the pool workers are unaffected: they already use SetThreadGroupAffinity, which
++// Windows 7 has.
++inline bool cpu_sets_available() {
++    static const bool on = [] {
++        const char* e = std::getenv("STRATA_WIN7_CPU_AFFINITY");
++        if (e != nullptr && e[0] != '\0' && std::atoi(e) == 0) return false;
++        return cpu_set_api().available();
++    }();
++    return on;
++}
++
+ // Hard affinity is only for pool-owned threads, which terminate with the pool. A caller's implicit
+ // all-group affinity cannot be restored from PreviousGroupAffinity, so the host uses CPU Sets below.
+ inline bool set_thread_group_affinity(int core, int worker) {
+@@ -26,24 +72,38 @@ inline bool set_thread_group_affinity(int core, int worker) {
+ }
+ 
+ inline bool get_thread_cpu_sets(std::vector<ULONG>& ids) {
++    if (!cpu_sets_available()) return false;
++    const CpuSetApi& api = cpu_set_api();
+     ULONG count = 0;
+-    if (!GetThreadSelectedCpuSets(GetCurrentThread(), nullptr, 0, &count) &&
++    if (!api.get_thread(GetCurrentThread(), nullptr, 0, &count) &&
+         GetLastError() != ERROR_INSUFFICIENT_BUFFER) return false;
+     ids.resize(count);
+     if (count == 0) return true;
+-    if (!GetThreadSelectedCpuSets(GetCurrentThread(), ids.data(), count, &count)) return false;
++    if (!api.get_thread(GetCurrentThread(), ids.data(), count, &count)) return false;
+     ids.resize(count);
+     return true;
+ }
+ 
++inline bool set_thread_cpu_sets(const std::vector<ULONG>& ids) {
++    if (!cpu_sets_available()) return false;
++    return cpu_set_api().set_thread(GetCurrentThread(), ids.empty() ? nullptr : ids.data(), (ULONG) ids.size()) != FALSE;
++}
++
++inline bool set_thread_cpu_set(ULONG id) {
++    if (!cpu_sets_available()) return false;
++    return cpu_set_api().set_thread(GetCurrentThread(), &id, 1) != FALSE;
++}
++
+ // CPU Set IDs are opaque: find the entry by both group and group-relative processor number.
+ inline bool cpu_set_for_core(int core, ULONG& id) {
++    if (!cpu_sets_available()) return false;
++    const CpuSetApi& api = cpu_set_api();
+     ULONG bytes = 0;
+-    if (!GetSystemCpuSetInformation(nullptr, 0, &bytes, GetCurrentProcess(), 0) &&
++    if (!api.get_system(nullptr, 0, &bytes, GetCurrentProcess(), 0) &&
+         GetLastError() != ERROR_INSUFFICIENT_BUFFER) return false;
+     std::vector<unsigned char> buffer(bytes);
+-    if (bytes && !GetSystemCpuSetInformation(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buffer.data()),
+-                                            bytes, &bytes, GetCurrentProcess(), 0)) return false;
++    if (bytes && !api.get_system(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buffer.data()),
++                                 bytes, &bytes, GetCurrentProcess(), 0)) return false;
+     constexpr size_t header_size = offsetof(SYSTEM_CPU_SET_INFORMATION, CpuSet);
+     for (size_t offset = 0; offset + header_size <= bytes;) {
+         const auto* info = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buffer.data() + offset);
+@@ -60,5 +120,19 @@ inline bool cpu_set_for_core(int core, ULONG& id) {
+     return false;
+ }
+ 
++// The Windows 7 fallback: a thread's hard group affinity before the pin, restored the same way.  One group
++// is enough below 64 logical processors (every Windows 7 edition but the >64-CPU 4-socket ones).
++inline bool get_thread_group_affinity(GROUP_AFFINITY& previous) {
++    return GetThreadGroupAffinity(GetCurrentThread(), &previous) != FALSE;
++}
++
++inline bool set_thread_group_affinity_core(int core, int worker) {
++    return set_thread_group_affinity(core, worker);
++}
++
++inline bool restore_thread_group_affinity(const GROUP_AFFINITY& previous) {
++    return SetThreadGroupAffinity(GetCurrentThread(), &previous, nullptr) != FALSE;
++}
++
+ }  // namespace strata::hy4_flash::cpu::detail
+ #endif
+diff --git a/engine/src/kernels/cpu/pool.cpp b/engine/src/kernels/cpu/pool.cpp
+index db958424d..f67fff825 100644
+--- a/engine/src/kernels/cpu/pool.cpp
++++ b/engine/src/kernels/cpu/pool.cpp
+@@ -731,13 +731,28 @@ ThreadAffinity pin_current_thread(int core) {
+     if (core < 0) return {};
+ #if defined(_WIN32)
+     ThreadAffinity previous;
+-    ULONG target = 0;
+-    if (!detail::get_thread_cpu_sets(previous.cpu_sets) || !detail::cpu_set_for_core(core, target) ||
+-        !SetThreadSelectedCpuSets(GetCurrentThread(), &target, 1)) {
+-        std::fprintf(stderr, "strata cpu pool: host CPU Set selection for processor %d failed: %lu; previous placement kept\n",
++    if (detail::cpu_sets_available()) {
++        ULONG target = 0;
++        if (!detail::get_thread_cpu_sets(previous.cpu_sets) || !detail::cpu_set_for_core(core, target) ||
++            !detail::set_thread_cpu_set(target)) {
++            std::fprintf(stderr, "strata cpu pool: host CPU Set selection for processor %d failed: %lu; previous placement kept\n",
++                         core, (unsigned long) GetLastError());
++            return {};
++        }
++        previous.valid = true;
++        return previous;
++    }
++    // Windows 7: no CPU Sets.  Pin with a hard group affinity and keep what the thread had, so the
++    // restore is exact; this is the same mechanism the pool workers already use there.
++    GROUP_AFFINITY before{};
++    if (!detail::get_thread_group_affinity(before) || !detail::set_thread_group_affinity_core(core, -1)) {
++        std::fprintf(stderr, "strata cpu pool: host group affinity for processor %d failed: %lu; previous placement kept\n",
+                      core, (unsigned long) GetLastError());
+         return {};
+     }
++    previous.group = before.Group;
++    previous.group_mask = (unsigned long long) before.Mask;
++    previous.group_valid = true;
+     previous.valid = true;
+     return previous;
+ #else
+@@ -756,10 +771,18 @@ ThreadAffinity pin_current_thread(int core) {
+ void restore_thread_affinity(const ThreadAffinity& previous) {
+     if (!previous.valid) return;
+ #if defined(_WIN32)
++    if (previous.group_valid) {
++        GROUP_AFFINITY before{};
++        before.Group = previous.group;
++        before.Mask = (KAFFINITY) previous.group_mask;
++        if (!detail::restore_thread_group_affinity(before))
++            std::fprintf(stderr, "strata cpu pool: host group affinity restoration failed: %lu\n",
++                         (unsigned long) GetLastError());
++        return;
++    }
+     // Clearing an originally empty selection restores process-default/all-group eligibility without
+     // turning the caller's implicit Windows 11 affinity into an explicit single-group hard mask.
+-    if (!SetThreadSelectedCpuSets(GetCurrentThread(), previous.cpu_sets.empty() ? nullptr : previous.cpu_sets.data(),
+-                                 (ULONG) previous.cpu_sets.size()))
++    if (!detail::set_thread_cpu_sets(previous.cpu_sets))
+         std::fprintf(stderr, "strata cpu pool: host CPU Set restoration failed: %lu\n",
+                      (unsigned long) GetLastError());
+ #else
+@@ -769,6 +792,32 @@ void restore_thread_affinity(const ThreadAffinity& previous) {
+ #endif
+ }
+ 
++bool cpu_sets_supported() {
++#if defined(_WIN32)
++    return detail::cpu_sets_available();
++#else
++    return false;
++#endif
++}
++
++bool current_thread_cpu_sets(std::vector<unsigned long>& ids) {
++#if defined(_WIN32)
++    return detail::get_thread_cpu_sets(ids);
++#else
++    (void) ids;
++    return false;
++#endif
++}
++
++bool set_current_thread_cpu_sets(const std::vector<unsigned long>& ids) {
++#if defined(_WIN32)
++    return detail::set_thread_cpu_sets(ids);
++#else
++    (void) ids;
++    return false;
++#endif
++}
++
+ namespace {
+ std::atomic<const ExpertPool*> g_diag_pool{nullptr};
+ void diag_active_pool(std::FILE* f) {
+diff --git a/engine/src/kernels/cpu/pool_affinity_test.cpp b/engine/src/kernels/cpu/pool_affinity_test.cpp
+index 6a947a49a..61b1acf17 100644
+--- a/engine/src/kernels/cpu/pool_affinity_test.cpp
++++ b/engine/src/kernels/cpu/pool_affinity_test.cpp
+@@ -14,7 +14,7 @@ static bool check(bool ok, const char* message) {
+ }
+ 
+ static bool select(const std::vector<ULONG>& ids) {
+-    return SetThreadSelectedCpuSets(GetCurrentThread(), ids.empty() ? nullptr : ids.data(), (ULONG) ids.size()) != 0;
++    return cpu::set_current_thread_cpu_sets(ids);
+ }
+ 
+ static bool selected_is(std::vector<ULONG> expected) {
+@@ -131,6 +131,10 @@ static bool host_sibling_layout() {
+ }
+ 
+ int main() {
++    if (!cpu::cpu_sets_supported()) {   // Windows 7 and STRATA_WIN7_CPU_AFFINITY=0 have no CPU Sets to test
++        std::printf("Windows affinity test: SKIP, CPU Sets are not available on this system\n");
++        return 0;
++    }
+     if (!host_sibling_layout()) return 1;
+     const auto all = cpu::physical_cores(false);
+     std::vector<int> cores;
+diff --git a/engine/src/kernels/cpu/pool_affinity_win.hpp b/engine/src/kernels/cpu/pool_affinity_win.hpp
+index 6f0e40202..4546cef2b 100644
+--- a/engine/src/kernels/cpu/pool_affinity_win.hpp
++++ b/engine/src/kernels/cpu/pool_affinity_win.hpp
+@@ -8,10 +8,56 @@
+ 
+ #include <cstdio>
+ #include <cstddef>
++#include <cstdlib>
+ #include <vector>
+ 
+ namespace strata::kernels::cpu::detail {
+ 
++// WINDOWS 7 HAS NO CPU SETS.  GetSystemCpuSetInformation / GetThreadSelectedCpuSets / SetThreadSelectedCpuSets
++// are Windows 10 exports; importing them statically makes the Windows 7 loader refuse the whole process
++// ("entry point ... could not be located").  They are therefore resolved at run time, and where they are
++// missing the host thread is pinned with the older hard group affinity instead (STRATA_WIN7_CPU_AFFINITY=0
++// turns that fallback off, which is the A/B arm).  Windows 10+ keeps the CPU Sets path unchanged.
++struct CpuSetApi {
++    using GetSystemCpuSetInformationFn = BOOL(WINAPI*)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
++    using GetThreadSelectedCpuSetsFn = BOOL(WINAPI*)(HANDLE, PULONG, ULONG, PULONG);
++    using SetThreadSelectedCpuSetsFn = BOOL(WINAPI*)(HANDLE, const ULONG*, ULONG);
++    GetSystemCpuSetInformationFn get_system = nullptr;
++    GetThreadSelectedCpuSetsFn get_thread = nullptr;
++    SetThreadSelectedCpuSetsFn set_thread = nullptr;
++    bool available() const { return get_system != nullptr && get_thread != nullptr && set_thread != nullptr; }
++};
++
++inline const CpuSetApi& cpu_set_api() {
++    static const CpuSetApi api = [] {
++        CpuSetApi a;
++        HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
++        if (kernel32 == nullptr) kernel32 = LoadLibraryW(L"kernel32.dll");
++        if (kernel32 != nullptr) {
++            a.get_system = reinterpret_cast<CpuSetApi::GetSystemCpuSetInformationFn>(
++                reinterpret_cast<void*>(GetProcAddress(kernel32, "GetSystemCpuSetInformation")));
++            a.get_thread = reinterpret_cast<CpuSetApi::GetThreadSelectedCpuSetsFn>(
++                reinterpret_cast<void*>(GetProcAddress(kernel32, "GetThreadSelectedCpuSets")));
++            a.set_thread = reinterpret_cast<CpuSetApi::SetThreadSelectedCpuSetsFn>(
++                reinterpret_cast<void*>(GetProcAddress(kernel32, "SetThreadSelectedCpuSets")));
++        }
++        return a;
++    }();
++    return api;
++}
++
++// Whether the host should use CPU Sets.  False on Windows 7 and on STRATA_WIN7_CPU_AFFINITY=0 (the A/B that
++// keeps the old placement); the pool workers are unaffected: they already use SetThreadGroupAffinity, which
++// Windows 7 has.
++inline bool cpu_sets_available() {
++    static const bool on = [] {
++        const char* e = std::getenv("STRATA_WIN7_CPU_AFFINITY");
++        if (e != nullptr && e[0] != '\0' && std::atoi(e) == 0) return false;
++        return cpu_set_api().available();
++    }();
++    return on;
++}
++
+ // Hard affinity is only for pool-owned threads, which terminate with the pool. A caller's implicit
+ // all-group affinity cannot be restored from PreviousGroupAffinity, so the host uses CPU Sets below.
+ inline bool set_thread_group_affinity(int core, int worker) {
+@@ -26,24 +72,38 @@ inline bool set_thread_group_affinity(int core, int worker) {
+ }
+ 
+ inline bool get_thread_cpu_sets(std::vector<ULONG>& ids) {
++    if (!cpu_sets_available()) return false;
++    const CpuSetApi& api = cpu_set_api();
+     ULONG count = 0;
+-    if (!GetThreadSelectedCpuSets(GetCurrentThread(), nullptr, 0, &count) &&
++    if (!api.get_thread(GetCurrentThread(), nullptr, 0, &count) &&
+         GetLastError() != ERROR_INSUFFICIENT_BUFFER) return false;
+     ids.resize(count);
+     if (count == 0) return true;
+-    if (!GetThreadSelectedCpuSets(GetCurrentThread(), ids.data(), count, &count)) return false;
++    if (!api.get_thread(GetCurrentThread(), ids.data(), count, &count)) return false;
+     ids.resize(count);
+     return true;
+ }
+ 
++inline bool set_thread_cpu_sets(const std::vector<ULONG>& ids) {
++    if (!cpu_sets_available()) return false;
++    return cpu_set_api().set_thread(GetCurrentThread(), ids.empty() ? nullptr : ids.data(), (ULONG) ids.size()) != FALSE;
++}
++
++inline bool set_thread_cpu_set(ULONG id) {
++    if (!cpu_sets_available()) return false;
++    return cpu_set_api().set_thread(GetCurrentThread(), &id, 1) != FALSE;
++}
++
+ // CPU Set IDs are opaque: find the entry by both group and group-relative processor number.
+ inline bool cpu_set_for_core(int core, ULONG& id) {
++    if (!cpu_sets_available()) return false;
++    const CpuSetApi& api = cpu_set_api();
+     ULONG bytes = 0;
+-    if (!GetSystemCpuSetInformation(nullptr, 0, &bytes, GetCurrentProcess(), 0) &&
++    if (!api.get_system(nullptr, 0, &bytes, GetCurrentProcess(), 0) &&
+         GetLastError() != ERROR_INSUFFICIENT_BUFFER) return false;
+     std::vector<unsigned char> buffer(bytes);
+-    if (bytes && !GetSystemCpuSetInformation(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buffer.data()),
+-                                            bytes, &bytes, GetCurrentProcess(), 0)) return false;
++    if (bytes && !api.get_system(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buffer.data()),
++                                 bytes, &bytes, GetCurrentProcess(), 0)) return false;
+     constexpr size_t header_size = offsetof(SYSTEM_CPU_SET_INFORMATION, CpuSet);
+     for (size_t offset = 0; offset + header_size <= bytes;) {
+         const auto* info = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buffer.data() + offset);
+@@ -60,5 +120,19 @@ inline bool cpu_set_for_core(int core, ULONG& id) {
+     return false;
+ }
+ 
++// The Windows 7 fallback: a thread's hard group affinity before the pin, restored the same way.  One group
++// is enough below 64 logical processors (every Windows 7 edition but the >64-CPU 4-socket ones).
++inline bool get_thread_group_affinity(GROUP_AFFINITY& previous) {
++    return GetThreadGroupAffinity(GetCurrentThread(), &previous) != FALSE;
++}
++
++inline bool set_thread_group_affinity_core(int core, int worker) {
++    return set_thread_group_affinity(core, worker);
++}
++
++inline bool restore_thread_group_affinity(const GROUP_AFFINITY& previous) {
++    return SetThreadGroupAffinity(GetCurrentThread(), &previous, nullptr) != FALSE;
++}
++
+ }  // namespace strata::kernels::cpu::detail
+ #endif
+diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
+index deecc8759..6a17b9654 100644
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -22615,14 +22615,8 @@ int main(int argc, char** argv) {
+                     static const bool conc_on_host = std::getenv("STRATA_TEST_CONC_ON_HOST_CPU") != nullptr;
+                     std::vector<ULONG> host_cpu_sets;
+                     if (conc_on_host) {
+-                        const HANDLE self = GetCurrentThread();
+-                        ULONG count = 0;
+-                        if (GetThreadSelectedCpuSets(self, nullptr, 0, &count) ||
+-                            GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+-                            host_cpu_sets.resize(count);
+-                            if (count && !GetThreadSelectedCpuSets(self, host_cpu_sets.data(), count, &count))
+-                                host_cpu_sets.clear();
+-                        }
++                        // Windows 7 has no CPU Sets; the helper returns false and leaves the vector empty.
++                        strata::kernels::cpu::current_thread_cpu_sets(host_cpu_sets);
+                         static bool said = false;
+                         if (!said) {
+                             said = true;
+@@ -22642,10 +22636,10 @@ int main(int argc, char** argv) {
+                     auto conc_thread_cpus = [&] {
+                         strata::aux_cpus::pin_current_thread();
+ #if defined(_WIN32)
+-                        const HANDLE self = GetCurrentThread();
+                         if (conc_on_host && !host_cpu_sets.empty())
+-                            SetThreadSelectedCpuSets(self, host_cpu_sets.data(), (ULONG) host_cpu_sets.size());
+-                        if (conc_unpin && conc_on_host) SetThreadSelectedCpuSets(self, nullptr, 0);
++                            strata::kernels::cpu::set_current_thread_cpu_sets(host_cpu_sets);
++                        if (conc_unpin && conc_on_host)
++                            strata::kernels::cpu::set_current_thread_cpu_sets({});
+ #else
+                         if (conc_unpin && !strata::aux_cpus::enabled()) (void) strata::aux_cpus::place_off_host();
+ #endif

@@ -1,0 +1,6 @@
+# Known M2 gaps. Remove each line when the Win7 fallback lands.
+#
+# 2026-12-09: the three Windows 10 CPU Sets imports are gone (0005-win7-cpu-sets.patch):
+# GetSystemCpuSetInformation, SetThreadSelectedCpuSets and GetThreadSelectedCpuSets are now
+# resolved with GetProcAddress, with a reversible group-affinity fallback on Windows 7.
+# Nothing is allowlisted here any more; a new line below means a new gap.

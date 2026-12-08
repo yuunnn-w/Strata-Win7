@@ -1,0 +1,144 @@
+# Build the patched Strata engine for Win7 / CUDA 11.4 / sm_86.
+#
+# Usage:
+#   .\tools\build-engine.ps1 -Configuration Release
+#   .\tools\build-engine.ps1 -Configuration Release -UpstreamDir vendor\strata -BuildDir build\engine
+#
+# The script expects a VS2019 x64 environment (vcvars64.bat) and CUDA 11.4.2.
+param(
+    [string]$Configuration = "Release",
+    [string]$UpstreamDir = "vendor\strata",
+    [string]$BuildDir = "build\engine",
+    [string]$Arch = "86",
+    [string]$Geometry = "q4_lite",
+    [switch]$SkipPatch,
+    [string]$Proxy = $env:HTTPS_PROXY
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+function Import-VcVars {
+    $candidates = @(
+        "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
+        "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\VC\Auxiliary\Build\vcvars64.bat",
+        "C:\Program Files\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+    )
+    $vcvars = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $vcvars) { throw "vcvars64.bat (VS2019) not found" }
+    # Do not redirect vcvars output to nul: it breaks environment initialization.
+    $lines = cmd /c "`"$vcvars`" && set"
+    foreach ($line in $lines) {
+        if ($line -match '^([^=]+)=(.*)$') {
+            [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
+        }
+    }
+}
+
+Import-VcVars
+
+$cuda = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4"
+if (-not (Test-Path $cuda)) { throw "CUDA 11.4 not found at $cuda" }
+$env:CUDA_PATH = $cuda
+$env:CUDA_PATH_V11_4 = $cuda
+$env:PATH = "$cuda\bin;" + $env:PATH
+
+# --- upstream checkout -------------------------------------------------------
+$lockText = Get-Content "UPSTREAM.lock" -Raw
+$repo = [regex]::Match($lockText, 'repo\s*=\s*"([^"]+)"').Groups[1].Value
+$commit = [regex]::Match($lockText, 'commit\s*=\s*"([^"]+)"').Groups[1].Value
+if (-not (Test-Path "$UpstreamDir\.git")) {
+    Write-Host "Cloning $repo -> $UpstreamDir"
+    git clone $repo $UpstreamDir
+}
+# Optional proxy for GitHub (the build machine's LAN proxy).  Unset: git uses its own configuration.
+if ($Proxy) {
+    $env:HTTPS_PROXY = $Proxy
+    $env:HTTP_PROXY = $Proxy
+}
+git -C $UpstreamDir fetch --tags --quiet
+if ($LASTEXITCODE -ne 0) {
+    # Offline builds are legitimate once the clone has the locked commit; CI has the network.
+    Write-Warning "git fetch failed (offline?); using the existing clone at $commit"
+}
+git -C $UpstreamDir reset --hard $commit
+git -C $UpstreamDir clean -fdx -q
+
+if (-not $SkipPatch) {
+    $series = Get-Content "patches\series" | Where-Object { $_.Trim() -ne "" }
+    foreach ($p in $series) {
+        # Absolute: git -C resolves a relative patch path against the upstream tree, not this root.
+        $patch = (Resolve-Path (Join-Path "patches" $p.Trim())).Path
+        Write-Host "Applying $patch"
+        # Strict first: a clean checkout must take the patch without fuzz.  --3way only as a diagnostic
+        # fallback after an upstream bump (its blob hashes ignore core.autocrlf, so it fails on a CRLF tree).
+        git -C $UpstreamDir apply $patch
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "strict apply failed for $p; retrying with --3way"
+            git -C $UpstreamDir apply --3way $patch
+            if ($LASTEXITCODE -ne 0) { throw "Patch failed: $patch" }
+        }
+    }
+}
+
+# --- Win7 CRT / thunks -------------------------------------------------------
+# VC-LTL5 replaces the UCRT/vcruntime import libraries; YY-Thunks supplies the
+# Windows 8+ APIs the CRT calls.  Assets are local (assets.lock); when they are
+# absent the build stays a modern-CRT build and the Win7 audit will say so.
+$win7Link = ""
+$vcLtlDir = [IO.Path]::Combine($root, "assets", "win7", "vc-ltl", "x64")
+$yyObj = [IO.Path]::Combine($root, "assets", "win7", "yy-thunks", "YY_Thunks_for_Win7.obj")
+if ((Test-Path $vcLtlDir) -and (Test-Path $yyObj)) {
+    $win7Link = "/LIBPATH:`"$vcLtlDir`" /NODEFAULTLIB:kernel32.lib `"$yyObj`" kernel32.lib"
+    Write-Host "Win7 CRT: VC-LTL5 + YY-Thunks"
+} else {
+    Write-Warning "assets/win7 is missing; building with the modern CRT (not a Win7 release)"
+}
+
+# --- configure ---------------------------------------------------------------
+$compat = (Resolve-Path "$UpstreamDir\engine\include\strata\cuda\cuda11_compat.hpp").Path -replace '\\','/'
+$ninja = (Resolve-Path "tools\ninja.exe" -ErrorAction SilentlyContinue).Path
+if (-not $ninja) { throw "tools\ninja.exe not found. Put a standalone ninja.exe there (not next to w64devkit)." }
+$rc = "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/rc.exe"
+$mt = "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/mt.exe"
+if (-not (Test-Path $rc)) {
+    $rc = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter rc.exe |
+           Where-Object { $_.FullName -match '\\x64\\rc\.exe$' } | Select-Object -First 1).FullName -replace '\\','/'
+    $mt = $rc -replace 'rc\.exe$', 'mt.exe'
+}
+
+& "C:\Program Files\CMake\bin\cmake.exe" @(
+    "-S", "$UpstreamDir\engine",
+    "-B", $BuildDir,
+    "-G", "Ninja",
+    "-DCMAKE_MAKE_PROGRAM=$ninja",
+    "-DCMAKE_C_COMPILER=cl",
+    "-DCMAKE_CXX_COMPILER=cl",
+    "-DCMAKE_RC_COMPILER=$rc",
+    "-DCMAKE_MT=$mt",
+    "-DCMAKE_BUILD_TYPE=$Configuration",
+    "-DCMAKE_CUDA_COMPILER=$cuda\bin\nvcc.exe",
+    "-DCUDAToolkit_ROOT=$cuda",
+    "-DCMAKE_CUDA_ARCHITECTURES=$Arch",
+    "-DCMAKE_CUDA_STANDARD=17",
+    "-DCMAKE_CUDA_FLAGS=--pre-include=$compat",
+    "-DSTRATA_GEOMETRY=$Geometry",
+    "-DSTRATA_ENABLE_CUDA=ON",
+    "-DSTRATA_BUILD_TESTS=OFF",
+    "-DSTRATA_NATIVE_EXPERTS=ON",
+    "-DSTRATA_PORTABLE=ON",
+    "-DSTRATA_BUILD_INKLING=OFF",
+    "-DSTRATA_BUILD_INKLING2=OFF",
+    "-DSTRATA_BUILD_HY4_FLASH=OFF",
+    "-DSTRATA_BUILD_HY4=OFF",
+    "-DCMAKE_EXE_LINKER_FLAGS=$win7Link"
+)
+if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+
+& "C:\Program Files\CMake\bin\cmake.exe" --build $BuildDir --target strata -j 12
+if ($LASTEXITCODE -ne 0) { throw "Engine build failed" }
+& "C:\Program Files\CMake\bin\cmake.exe" --build $BuildDir --target strata-device -j 8
+if ($LASTEXITCODE -ne 0) { throw "strata-device build failed" }
+
+Write-Host "OK: $BuildDir\strata.exe"

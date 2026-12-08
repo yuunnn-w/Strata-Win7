@@ -1,0 +1,11 @@
+# 上游版本锁定
+#
+# 构建脚本和 CI 都只读取本文件。更新时必须同时更新补丁、文档和测试。
+# commit 必须与 ref 对应；CI 会校验二者。
+
+repo = "https://github.com/Niko1221/Strata.git"
+ref = "v0.2.29"
+commit = "3f72fa282604d2405e00a73c928c5076bc0c0df0"
+product_version = "0.2.29"
+engine_version = "0.1.77"
+checked_at = "2026-12-08"

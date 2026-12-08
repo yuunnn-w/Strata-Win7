@@ -1,0 +1,87 @@
+# Strata-Win7 0.1.0 默认配置
+#
+# strata-server.exe 默认读取本文件（当前工作目录或 exe 同目录的 strata.toml）。
+# 命令行 > 环境变量 > 本文件 > 内置默认。
+# 所有相对路径都相对于本文件所在目录解析。
+#
+# 0.1.0 只支持 GGUF；0.2.0 的 .strata 配置会加在 [engine] 下。
+
+[server]
+host = "127.0.0.1"
+port = 8080
+# 对外监听时建议设置；值从环境变量读取，不把密钥写进文件。
+# api_key_env = "STRATA_API_KEY"
+# 网页目录；默认 exe 同目录的 web/，其次当前目录的 web/
+# web_dir = "web"
+# 请求日志环形缓冲（监控页用）；0 = 关闭
+request_log = 100
+# 队列上限与排队超时（秒）
+max_queue = 64
+queue_timeout_s = 300
+# 允许跨域调用 /v1/* 的网页来源；默认关闭
+# cors_origins = ["https://chat.example.com"]
+# 无 key 时允许的 Host 名（DNS rebinding 防护）
+# allowed_hosts = ["strata.example.com"]
+
+[model]
+name = "qwen4-35b-a3b"
+dir = "models/Qwen4-35B-A3B"
+# 额外模型别名（/v1/models 列出）
+# aliases = ["qwen4", "local"]
+
+[engine]
+# 引擎可执行文件；相对路径相对于本文件。
+# 默认：与 strata-server.exe 同目录的 strata-engine.exe
+# exe = "strata-engine.exe"
+
+# ---- 模型/权重 ----
+pack = "pack"
+native = "qwen4-35b-a3b-trunk40.gguf"
+native_dense_gguf = "qwen4-35b-a3b-trunk40.gguf"
+ple_gguf = "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"
+expert_profile = "expert-profile.bin"
+
+# ---- 显存/专家/上下文 ----
+expert_cache = "auto"
+prefill = 4096
+max_context = 32768
+kv = "int8"
+vram_reserve_mib = 512
+
+# ---- MTP / DFlash2 ----
+spec = 2
+# MTP 目录（可由模型目录提供）
+# mtp = "mtp/rt"
+# DFlash2（可选；需要 pack）
+# draft = "dflash2"
+# draft_model = "dflash2.pack"
+# draft_tap = "block-input"
+# draft_conf = 0.35
+
+# ---- 其它引擎参数 ----
+# 任意引擎 flag 都可以写成 snake_case 或原样 key；数组会以逗号连接。
+# gpu = [0]
+# layer_split = "auto"
+# no_prefill_borrow = true
+# 特殊/新参数原样追加：
+# extra_args = ["--lookup-chain", "4"]
+
+[engine.env]
+# 任意 STRATA_* 调优变量
+# STRATA_SPEC_COST = "1"
+
+[vision]
+# 0.1.0 视觉：CPU 版 strata-vision + mmproj-BF16.gguf
+enabled = true
+exe = "strata-vision.exe"
+mmproj = "mmproj-BF16.gguf"
+model = "qwen4-35b-a3b-trunk40.gguf"
+gpu = false
+max_tokens = 300
+threads = 8
+# 图片限制
+# max_image_mb = 10
+# max_image_pixels = 20000000
+# max_images = 4
+# 允许 http(s) 远程图片（默认关闭，避免 SSRF）
+allow_remote = false

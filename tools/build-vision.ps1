@@ -1,0 +1,62 @@
+# Build strata-vision (the mmproj image encoder) for Win7.
+param(
+    [string]$UpstreamDir = "vendor\strata",
+    [string]$BuildDir = "build\vision",
+    [string]$Configuration = "Release"
+)
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+function Import-VcVars {
+    $candidates = @(
+        "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
+        "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\VC\Auxiliary\Build\vcvars64.bat"
+    )
+    $vcvars = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $vcvars) { throw "vcvars64.bat (VS2019) not found" }
+    $lines = cmd /c "`"$vcvars`" && set"
+    foreach ($line in $lines) {
+        if ($line -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process') }
+    }
+}
+Import-VcVars
+
+$ninja = (Resolve-Path "tools\ninja.exe").Path
+$rc = "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/rc.exe"
+$mt = "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/mt.exe"
+if (-not (Test-Path $rc)) {
+    $rc = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter rc.exe |
+           Where-Object { $_.FullName -match '\x64\rc\.exe$' } | Select-Object -First 1).FullName -replace '\','/'
+    $mt = $rc -replace 'rc\.exe$', 'mt.exe'
+}
+
+# VC-LTL5 + YY-Thunks, as build-engine.ps1 does: the vision reader ships in the same package.
+$vcLtlDir = [IO.Path]::Combine($root, "assets", "win7", "vc-ltl", "x64")
+$yyObj = [IO.Path]::Combine($root, "assets", "win7", "yy-thunks", "YY_Thunks_for_Win7.obj")
+$win7Link = ""
+if ((Test-Path $vcLtlDir) -and (Test-Path $yyObj)) {
+    $win7Link = "/LIBPATH:`"$vcLtlDir`" /NODEFAULTLIB:kernel32.lib `"$yyObj`" kernel32.lib"
+} else {
+    Write-Warning "assets/win7 is missing; building the vision reader with the modern CRT"
+}
+
+& "C:\Program Files\CMake\bin\cmake.exe" @(
+    "-S", "$UpstreamDir/terminal/tools/vision",
+    "-B", $BuildDir,
+    "-G", "Ninja",
+    "-DCMAKE_MAKE_PROGRAM=$ninja",
+    "-DCMAKE_C_COMPILER=cl",
+    "-DCMAKE_CXX_COMPILER=cl",
+    "-DCMAKE_RC_COMPILER=$rc",
+    "-DCMAKE_MT=$mt",
+    "-DCMAKE_BUILD_TYPE=$Configuration",
+    "-DSTRATA_PORTABLE=OFF",
+    "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+    "-DCMAKE_EXE_LINKER_FLAGS=$win7Link"
+)
+if ($LASTEXITCODE -ne 0) { throw "vision configure failed" }
+
+& "C:\Program Files\CMake\bin\cmake.exe" --build $BuildDir --target strata-vision -j 8
+if ($LASTEXITCODE -ne 0) { throw "strata-vision build failed" }
+Write-Host "OK: $BuildDir\bin\strata-vision.exe"

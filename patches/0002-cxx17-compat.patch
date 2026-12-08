@@ -1,0 +1,147 @@
+Subject: C++17 lambda/constexpr compatibility for nvcc 11.4
+Upstream-Area: engine/src/core/pinned.cu, engine/src/kernels/cuda/iq_kernels.cu, engine/src/prefill/moe_fused_iq.cu, engine/src/prefill/prefill.cpp
+Guard: C++17 (CMAKE_CUDA_STANDARD=17)
+Why: nvcc 11.4 has no -std=c++20; the C++20 constructs used by upstream fail or crash cicc.
+Remove-When: the profile can use CUDA 12+ and C++20.
+
+diff --git a/engine/src/core/pinned.cu b/engine/src/core/pinned.cu
+index bac2b5826..18ba9adae 100644
+--- a/engine/src/core/pinned.cu
++++ b/engine/src/core/pinned.cu
+@@ -853,8 +853,8 @@ void place_arena_numa_slices_win(void* base, uint64_t bytes, std::string& note)
+     }
+     const char* extra_nodes = topo.nodes_seen > 2 ? "; more nodes seen, 0 and 1 placed" : "";
+     const auto t0 = std::chrono::steady_clock::now();
+-    constexpr int kWorkersPerNode = 8;
+-    constexpr uint64_t kPage = 4096;
++    static constexpr int kWorkersPerNode = 8;
++    static constexpr uint64_t kPage = 4096;
+     std::atomic<int> pin_failures = 0;   // touchers that could not be pinned to their node's group
+     std::vector<std::thread> th;
+     th.reserve(2 * kWorkersPerNode);
+@@ -934,8 +934,8 @@ void place_arena_numa_slices(void* base, uint64_t bytes, std::string& note) {
+     }
+     if (node_cpus[0].empty() || node_cpus[1].empty()) return;
+     const auto t0 = std::chrono::steady_clock::now();
+-    constexpr int kWorkersPerNode = 8;
+-    constexpr uint64_t kPage = 4096;
++    static constexpr int kWorkersPerNode = 8;
++    static constexpr uint64_t kPage = 4096;
+     std::vector<std::thread> th;
+     th.reserve(2 * kWorkersPerNode);
+     for (int k = 0; k < 2; ++k) {
+diff --git a/engine/src/kernels/cuda/iq_kernels.cu b/engine/src/kernels/cuda/iq_kernels.cu
+index 0ad5ff802..f78b79eb4 100644
+--- a/engine/src/kernels/cuda/iq_kernels.cu
++++ b/engine/src/kernels/cuda/iq_kernels.cu
+@@ -4302,6 +4302,13 @@ __global__ void __launch_bounds__(256) s26_gu_l_kernel(const unsigned long long*
+ 
+ constexpr int S26_HMAX = 640 / 32;    // q8_1 blocks of one SwiGLU row (n_ff 640)
+ 
++// C++17 form of the C++20 template lambdas the S26 BAL block used to hold: call f with one
++// std::integral_constant<int, J> per J of the sequence (the same compile-time indices).
++template <typename F, int... J>
++__device__ __forceinline__ void s26_expand(std::integer_sequence<int, J...>, F&& f) {
++    f(std::integral_constant<int, J>{}...);
++}
++
+ template<bool LX, int RPW, bool SL = false, bool TS = false, int BAL = 0>
+ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long long* __restrict__ grp_ptr,
+                                                          const int32_t* __restrict__ grp_start,
+@@ -4348,11 +4355,13 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
+         if constexpr (BAL > 0) {   // S26: 5 items per lane instead of 8 / 4, in BAL groups (loads first)
+             constexpr int NI = 2 * S26_HMAX, IT = RPW * NI / 32;
+             static_assert(RPW * NI % 32 == 0, "whole steps");
+-            auto group = [&]<int G0, int... J>(std::integer_sequence<int, J...>) {
+-                Split<20>::W w[sizeof...(J)];
+-                int kk[sizeof...(J)];
+-                bool hh[sizeof...(J)];
++            auto group = [&](auto g0c, auto... jc) {
++                constexpr int G0 = decltype(g0c)::value;
++                Split<20>::W w[sizeof...(jc)];
++                int kk[sizeof...(jc)];
++                bool hh[sizeof...(jc)];
+                 ([&] {
++                    constexpr int J = decltype(jc)::value;
+                     using B = S26Bal<G0 + J, NI, RPW>;
+                     hh[J] = B::QB != B::QA && lane >= B::THR;
+                     kk[J] = B::P0 + lane - (hh[J] ? B::QB : B::QA) * NI;
+@@ -4361,6 +4370,7 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
+                     else w[J] = Split<20>::load(rp, kk[J] / 2, 2 * (kk[J] % 2));
+                 }(), ...);
+                 ([&] {
++                    constexpr int J = decltype(jc)::value;
+                     using B = S26Bal<G0 + J, NI, RPW>;
+ #pragma unroll
+                     for (int c = 0; c < GRP_NC; ++c)
+@@ -4371,9 +4381,13 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
+                 }(), ...);
+             };
+             constexpr int G = (IT + BAL - 1) / BAL;
+-            [&]<int... Q>(std::integer_sequence<int, Q...>) {
+-                (group.template operator()<Q * G>(std::make_integer_sequence<int, (IT - Q * G < G ? IT - Q * G : G)>{}), ...);
+-            }(std::make_integer_sequence<int, BAL>{});
++            auto outer = [&](auto qc) {
++                constexpr int Q = decltype(qc)::value;
++                constexpr int LEN = (IT - Q * G < G ? IT - Q * G : G);
++                s26_expand(std::make_integer_sequence<int, LEN>{},
++                           [&](auto... jc) { group(std::integral_constant<int, Q * G>{}, jc...); });
++            };
++            s26_expand(std::make_integer_sequence<int, BAL>{}, [&](auto... qc) { (outer(qc), ...); });
+         } else
+         for (int k = lane; k < nb * 2; k += 32) {
+             const int kbx = k / 2, iqs = 2 * (k % 2);
+diff --git a/engine/src/prefill/moe_fused_iq.cu b/engine/src/prefill/moe_fused_iq.cu
+index eb9e26bdc..8eb7fd978 100644
+--- a/engine/src/prefill/moe_fused_iq.cu
++++ b/engine/src/prefill/moe_fused_iq.cu
+@@ -1038,12 +1038,12 @@ native_kernel(const BatchOf<NT> b, const NativeGeom geo, const Tables tb, const
+     static_assert(2 * WR <= NT, "every decode unit is a thread of the block");
+     constexpr int WLDX = F16 ? WLDH : WLD;
+     constexpr int WT_BYTES = WR * WLDX, WS_FLOATS = F16 ? 0 : WR * 4, ACT_STAGE = TR * AB;
+-    constexpr bool TWO_PASS = NT != THREADS;   // the two-pass loads (load_unit_l) only in the opt-in NT = 256 kernels
++    enum : bool { TWO_PASS = NT != THREADS };   // the two-pass loads (load_unit_l) only in the opt-in NT = 256 kernels
+     static_assert(!(TWO_PASS && WT == T_Q5_0), "the NT = 256 kernels have no Q5_0 form");
+     static_assert(!(TWO_PASS && (has_min(WT) || WT == T_Q8_0 || WT == T_Q6_K || is_tq(WT))), "the NT = 256 kernels have no K-quant / Q5_1 / Q8_0 / Q6_K / trellis form");
+-    constexpr bool SWT = sw_inst(WT, GU, WW, NT, F16) && ASTAGES_DEV == ASTAGES;   // weight staging (see sw_on)
++    enum : bool { SWT = sw_inst(WT, GU, WW, NT, F16) && ASTAGES_DEV == ASTAGES };   // weight staging (see sw_on)
+     // (A1b) the K-quant gate/up's lean loads (kq_lean_load); a staged K-quant DOWN (Q5_K / Q6_K, K = 512) gathers the same lean words from its slot's windows (sw_q5 / sw_q6)
+-    constexpr bool KLEAN = (GU && (WT == T_Q4_K || WT == T_Q5_K || WT == T_Q6_K)) || (SWT && !GU && (WT == T_Q5_K || WT == T_Q6_K));
++    enum : bool { KLEAN = (GU && (WT == T_Q4_K || WT == T_Q5_K || WT == T_Q6_K)) || (SWT && !GU && (WT == T_Q5_K || WT == T_Q6_K)) };
+     constexpr int RAW = KLEAN ? kq_lean_words<WT>() : raw_words(WT) > 5 ? raw_words(WT) : 5;   // the raw words of a sub-block: 5, Q5_0's 6
+     constexpr int NS = (GU ? GU_ROWS_K : D_ROWS_K) / 64;   // 64-value stages along K
+     constexpr int NFB = (GU ? GU_ROWS_N : D_ROWS_N) / WR;          // weight-row blocks per tile
+@@ -1115,8 +1115,8 @@ native_kernel(const BatchOf<NT> b, const NativeGeom geo, const Tables tb, const
+ #endif
+         // gate/up in Q2_0 (64-value blocks): a block per stage, as the down rows read theirs; in Q8_0 (32-value blocks, CUDA
+         // STRATA_PF_FUSED_Q8GU=1): two blocks a stage, as the Q8_0 down rows read theirs
+-        constexpr bool GU256 = (GU || ((WT == T_Q4_K || WT == T_Q5_K || WT == T_Q6_K || WT == T_IQ4_XS || iq_down_format(WT)) && D_ROWS_K % 256 == 0)) && WT != T_Q2_0 && WT != T_Q8_0 && WT != T_NVFP4 && !is_tq(WT);   // (a K-quant DOWN walks its 256-value super-blocks too, when n_ff is a multiple of 256: Qwen3.6's 512)
+-        constexpr bool B128 = is_tq(WT);   // (CUDA, STRATA_PF_FUSED_TQ=1) 128-value blocks, gate/up and down: a block per two stages, sub-blocks 0-3
++        enum : bool { GU256 = (GU || ((WT == T_Q4_K || WT == T_Q5_K || WT == T_Q6_K || WT == T_IQ4_XS || iq_down_format(WT)) && D_ROWS_K % 256 == 0)) && WT != T_Q2_0 && WT != T_Q8_0 && WT != T_NVFP4 && !is_tq(WT) };   // (a K-quant DOWN walks its 256-value super-blocks too, when n_ff is a multiple of 256: Qwen3.6's 512)
++        enum : bool { B128 = is_tq(WT) };   // (CUDA, STRATA_PF_FUSED_TQ=1) 128-value blocks, gate/up and down: a block per two stages, sub-blocks 0-3
+         auto unit = [&](int s) -> const uint8_t* {                  // the block of stage s's sub-block
+             if (B128) return wrow + (s >> 1) * BS;
+             if (GU256) return wrow + (s >> 2) * BS;
+@@ -1641,7 +1641,7 @@ native_kernel(const BatchOf<NT> b, const NativeGeom geo, const Tables tb, const
+         }
+ #endif
+ #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+-        constexpr bool COALESCED_EP = !GU && !(WW == 2 && !SWT && has_min(WT));
++        enum : bool { COALESCED_EP = !GU && !(WW == 2 && !SWT && has_min(WT)) };
+ #else
+         constexpr bool COALESCED_EP = false;
+ #endif
+diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
+index bee1e17ba..6dbb14cd7 100644
+--- a/engine/src/prefill/prefill.cpp
++++ b/engine/src/prefill/prefill.cpp
+@@ -9419,7 +9419,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
+         if (m.src == nullptr || !pf_on) return true;
+         std::vector<Stager::Job> js;
+         const bool pdirect = false;   // (STRATA_PREFILL_DIRECT, #1670's other commit, is not ported)
+-        for (const int32_t e : strata::prefill::lm_streamed_experts(l, NEr, m.cache ? m.host_res : nullptr, [&](int64_t ll, int32_t ee) { return m.src->pinned(ll, ee); })) {
++        auto lm_pinned = [&](int64_t ll, int32_t ee) { return m.src->pinned(ll, ee); };
++        for (const int32_t e : strata::prefill::lm_streamed_experts(l, NEr, m.cache ? m.host_res : nullptr, lm_pinned)) {
+             pf_job[(size_t) e] = (int) js.size();
+             if (pdirect || m.src->transient(l, e)) {
+                 js.push_back({nullptr, (size_t) lay.blob_bytes(l), m.src, (int32_t) l, e});

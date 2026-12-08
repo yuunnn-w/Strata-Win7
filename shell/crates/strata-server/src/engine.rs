@@ -1,0 +1,157 @@
+//! One resident engine process, started on first use and restarted after a crash.
+//!
+//! Requests are serialized by `AppState::generation`; this type only owns the process and its
+//! lifecycle.  A crash-loop (three failures inside ten minutes) stops the automatic restarts and
+//! reports the engine as failed, so a broken model cannot spin the CPU forever.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use strata_engine::{EngineClient, EngineConfig, EngineError};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineState {
+    Unloaded,
+    Loading,
+    Ready,
+    Failed,
+}
+
+impl EngineState {
+    fn as_u8(self) -> u8 {
+        match self {
+            Self::Unloaded => 0,
+            Self::Loading => 1,
+            Self::Ready => 2,
+            Self::Failed => 3,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Loading,
+            2 => Self::Ready,
+            3 => Self::Failed,
+            _ => Self::Unloaded,
+        }
+    }
+}
+
+pub struct Inner {
+    pub client: Option<EngineClient>,
+    pub last_error: Option<String>,
+}
+
+pub struct EngineSupervisor {
+    cfg: EngineConfig,
+    inner: Arc<Mutex<Inner>>,
+    state: AtomicU8,
+    restarts: std::sync::Mutex<Vec<Instant>>,
+    /// `/load` and the first request must not race each other into two spawns.
+    spawn: Arc<Mutex<()>>,
+}
+
+impl EngineSupervisor {
+    pub fn new(cfg: EngineConfig) -> Arc<Self> {
+        Arc::new(Self {
+            cfg,
+            inner: Arc::new(Mutex::new(Inner {
+                client: None,
+                last_error: None,
+            })),
+            state: AtomicU8::new(EngineState::Unloaded.as_u8()),
+            restarts: std::sync::Mutex::new(Vec::new()),
+            spawn: Arc::new(Mutex::new(())),
+        })
+    }
+
+    pub fn state(&self) -> EngineState {
+        EngineState::from_u8(self.state.load(Ordering::Relaxed))
+    }
+
+    pub async fn last_error(&self) -> Option<String> {
+        self.inner.lock().await.last_error.clone()
+    }
+
+    /// Take the engine for one request, starting it when needed.  The guard serializes requests.
+    pub async fn acquire(self: &Arc<Self>) -> Result<OwnedMutexGuard<Inner>, EngineError> {
+        let guard = Arc::clone(&self.inner).lock_owned().await;
+        if guard.client.is_some() {
+            return Ok(guard);
+        }
+        drop(guard);
+        let _spawn = Arc::clone(&self.spawn).lock_owned().await;
+        let mut guard = Arc::clone(&self.inner).lock_owned().await;
+        if guard.client.is_some() {
+            return Ok(guard);
+        }
+        if self.state() == EngineState::Failed {
+            return Err(EngineError::Engine(
+                guard
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "the engine is in a crash loop; fix it and call /load".into()),
+            ));
+        }
+        self.state.store(EngineState::Loading.as_u8(), Ordering::Relaxed);
+        match EngineClient::spawn(&self.cfg).await {
+            Ok(client) => {
+                self.state.store(EngineState::Ready.as_u8(), Ordering::Relaxed);
+                guard.last_error = None;
+                guard.client = Some(client);
+                Ok(guard)
+            }
+            Err(e) => {
+                self.note_failure(&mut guard, &e);
+                Err(e)
+            }
+        }
+    }
+
+    fn note_failure(&self, guard: &mut Inner, error: &EngineError) {
+        guard.last_error = Some(error.to_string());
+        let now = Instant::now();
+        let mut restarts = self.restarts.lock().unwrap_or_else(|e| e.into_inner());
+        restarts.retain(|t| now.duration_since(*t) < Duration::from_secs(600));
+        restarts.push(now);
+        if restarts.len() >= 3 {
+            self.state.store(EngineState::Failed.as_u8(), Ordering::Relaxed);
+            tracing::error!(%error, "engine failed three times in ten minutes; automatic restart stopped");
+        } else {
+            self.state.store(EngineState::Unloaded.as_u8(), Ordering::Relaxed);
+        }
+    }
+
+    /// Drop a dead client so the next `acquire` starts a fresh process.
+    pub async fn note_dead(&self, error: &EngineError) {
+        let mut guard = self.inner.lock().await;
+        guard.client = None;
+        self.note_failure(&mut guard, error);
+    }
+
+    /// `/unload`: quit the engine and free its VRAM.
+    pub async fn unload(&self) {
+        let mut guard = self.inner.lock().await;
+        if let Some(client) = guard.client.take() {
+            client.shutdown().await;
+        }
+        self.state.store(EngineState::Unloaded.as_u8(), Ordering::Relaxed);
+    }
+
+    /// `/load`: start the engine now and wait for `READY`.
+    pub async fn load(self: &Arc<Self>) -> Result<(), EngineError> {
+        let _guard = self.acquire().await?;
+        Ok(())
+    }
+
+    pub fn exe(&self) -> &PathBuf {
+        &self.cfg.exe
+    }
+
+    pub fn args(&self) -> &[String] {
+        &self.cfg.args
+    }
+}

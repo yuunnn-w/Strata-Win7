@@ -1,0 +1,201 @@
+//! End-to-end HTTP tests with the real Qwen4 tokenizer and a mock engine process.
+//!
+//! `STRATA_QWEN4_TOKENIZER` must point at the tokenizer fixture GGUF (built by
+//! `tools/make_tokenizer_gguf.py`); without it the tests report SKIP.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use strata_server::engine::EngineSupervisor;
+use strata_server::state::{AppState, Settings};
+use strata_tokenizer::Tokenizer;
+
+fn tokenizer_path() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("STRATA_QWEN4_TOKENIZER")?);
+    path.is_file().then_some(path)
+}
+
+fn settings() -> Settings {
+    Settings {
+        host: "127.0.0.1".into(),
+        port: 0,
+        model_name: "qwen4".into(),
+        model_dir: None,
+        model_aliases: vec!["qwen4-alias".into()],
+        api_keys: Vec::new(),
+        ctx: 32768,
+        parallel: 1,
+        max_queue: 8,
+        queue_timeout_s: 5,
+        request_log: 10,
+        vision_enabled: false,
+        vision_exe: None,
+        mmproj: None,
+        vision_model: None,
+        vision_gpu: false,
+        vision_max_tokens: 300,
+        vision_threads: 2,
+        allow_remote_images: false,
+        cors_origins: Vec::new(),
+        allowed_hosts: Vec::new(),
+        web_dir: None,
+        config_path: None,
+        engine_args: 0,
+    }
+}
+
+/// A mock `strata --serve`: replays the ids in `ids.txt` for every GEN, with a PP line first.
+fn mock_engine(dir: &std::path::Path, ids: &[u32]) -> (PathBuf, PathBuf) {
+    let ids_path = dir.join("ids.txt");
+    let text = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+    std::fs::write(&ids_path, text).unwrap();
+    let script = dir.join("mock_engine.py");
+    std::fs::write(
+        &script,
+        r#"import sys
+ids = open(sys.argv[1]).read().split()
+print("INFO version=mock", flush=True)
+print("READY 32768 stop", flush=True)
+for line in sys.stdin:
+    line = line.strip()
+    if line == "QUIT":
+        break
+    if line == "STOP":
+        print("DONE 0 0 0 0 cancel", flush=True)
+        continue
+    if line.startswith("GEN "):
+        print(f"PP 3 3 1 3000", flush=True)
+        for i in ids:
+            print(f"T {i}", flush=True)
+        print(f"DONE {len(ids)} 3 1.0 2.0 stop 0 0 0", flush=True)
+    else:
+        print("ERR unknown command", flush=True)
+"#,
+    )
+    .unwrap();
+    (script, ids_path)
+}
+
+fn state_with_mock(dir: &std::path::Path, output: &str) -> (Arc<AppState>, Vec<u32>) {
+    let tokenizer = Tokenizer::from_gguf(tokenizer_path().unwrap()).unwrap();
+    let ids = tokenizer.encode(output, true);
+    let (script, ids_path) = mock_engine(dir, &ids);
+    let mut cfg = strata_engine::EngineConfig::new("python");
+    cfg.args = vec![
+        script.to_string_lossy().to_string(),
+        ids_path.to_string_lossy().to_string(),
+    ];
+    cfg.serve_flag = false;
+    cfg.startup_timeout = Duration::from_secs(20);
+    let engine = EngineSupervisor::new(cfg);
+    let state = Arc::new(AppState::new(settings(), Some(Arc::new(tokenizer)), engine));
+    (state, ids)
+}
+
+async fn body_json(response: axum::response::Response) -> Value {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn chat_non_streaming_uses_the_real_tokenizer() {
+    if tokenizer_path().is_none() {
+        eprintln!("SKIP: set STRATA_QWEN4_TOKENIZER");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("strata-http-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (state, _) = state_with_mock(&dir, "Hello from the mock engine!");
+    let app = strata_server::routes::router(state);
+    let body = json!({
+        "model": "qwen4-alias",
+        "messages": [{"role": "user", "content": "Say hi"}],
+        "reasoning_effort": "off"
+    });
+    let response = app
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["choices"][0]["message"]["content"], "Hello from the mock engine!");
+    assert_eq!(json["choices"][0]["finish_reason"], "stop");
+    assert!(json["usage"]["prompt_tokens"].as_u64().unwrap() > 0);
+    assert_eq!(json["usage"]["completion_tokens"], 6);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn chat_streaming_emits_role_then_deltas_then_done() {
+    if tokenizer_path().is_none() {
+        eprintln!("SKIP: set STRATA_QWEN4_TOKENIZER");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("strata-http-sse-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (state, _) = state_with_mock(&dir, "Hi there");
+    let app = strata_server::routes::router(state);
+    let body = json!({
+        "messages": [{"role": "user", "content": "Say hi"}],
+        "reasoning_effort": "off",
+        "stream": true,
+        "stream_options": {"include_usage": true}
+    });
+    let response = app
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("\"role\":\"assistant\""), "{text}");
+    assert!(text.contains("Hi there") || text.contains("Hi") , "{text}");
+    assert!(text.contains("\"finish_reason\":\"stop\""), "{text}");
+    assert!(text.contains("\"usage\""), "{text}");
+    assert!(text.trim_end().ends_with("[DONE]"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn health_and_models_are_available() {
+    let dir = std::env::temp_dir().join(format!("strata-http-health-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tokenizer = tokenizer_path().map(|p| Arc::new(Tokenizer::from_gguf(p).unwrap()));
+    let cfg = strata_engine::EngineConfig::new("strata-engine-does-not-exist.exe");
+    let state = Arc::new(AppState::new(settings(), tokenizer, EngineSupervisor::new(cfg)));
+    let app = strata_server::routes::router(state);
+    let response = app
+        .clone()
+        .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["model"], "qwen4");
+    let response = app
+        .oneshot(Request::get("/v1/models").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let json = body_json(response).await;
+    let ids: Vec<&str> = json["data"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"qwen4"));
+    assert!(ids.contains(&"qwen4-alias"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

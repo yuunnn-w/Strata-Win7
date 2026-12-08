@@ -1,0 +1,116 @@
+name: resume
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: resume
+  cancel-in-progress: false
+
+jobs:
+  upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Lock must match upstream
+        run: python tools/upstream_check.py --lock UPSTREAM.lock --fail-on-drift
+
+  build-engine:
+    needs: upstream
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - run: .\tools\build-engine.ps1 -Configuration Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: resume-engine
+          path: build/engine/strata.exe
+          if-no-files-found: error
+
+  build-vision:
+    needs: upstream
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - run: .\tools\build-vision.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: resume-vision
+          path: build/vision/bin/strata-vision.exe
+          if-no-files-found: error
+
+  audit:
+    needs: build-engine
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-engine
+          path: build/engine
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-vision
+          path: build/vision/bin
+      - name: Audit imports and run YY.Depends.Analyzer
+        run: |
+          python tools/win7_audit.py --engine build/engine/strata.exe --out build/audit
+          python tools/win7_audit.py --engine build/vision/bin/strata-vision.exe --out build/audit-vision
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resume-audit
+          path: build/audit
+          if-no-files-found: ignore
+
+  build-shell:
+    needs: upstream
+    runs-on: [self-hosted, windows, cuda114]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Win7 shell (nightly, build-std, VC-LTL5 + YY-Thunks)
+        run: powershell -ExecutionPolicy Bypass -File tools/build-shell.ps1 -Win7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: resume-shell
+          path: shell/target/x86_64-win7-windows-msvc/release/strata-server.exe
+          if-no-files-found: error
+
+  resume:
+    needs: [audit, build-vision, build-shell]
+    runs-on: [self-hosted, windows, cuda114]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-engine
+          path: build/engine
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-shell
+          path: build/shell
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-vision
+          path: build/vision/bin
+      - name: Package
+        run: .\tools\package.ps1 -EngineBuild build\engine -ShellExe build\shell\strata-server.exe -VisionExe build\vision\bin\strata-vision.exe -Out dist
+      - name: Re-enable weekly CI
+        env:
+          GH_TOKEN: ${{ secrets.CI_ADMIN_TOKEN }}
+        run: gh variable set WIN7_CI_ENABLED --body true
+      - name: Publish a release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Select-String -Path UPSTREAM.lock -Pattern '^product_version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $tag = "v$version-win7.${{ github.run_number }}"
+          gh release create $tag dist/*.zip --title "Strata $version (Win7 / CUDA 11.4 / sm_86)" --notes-file docs/RELEASE_NOTES_TEMPLATE.md
+          gh release list --limit 100 --json tagName,createdAt | ConvertFrom-Json | Sort-Object createdAt -Descending | Select-Object -Skip 4 | ForEach-Object { gh release delete $_.tagName --yes --cleanup-tag }

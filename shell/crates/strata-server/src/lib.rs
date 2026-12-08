@@ -1,0 +1,12 @@
+//! `strata-server` as a library, so the HTTP surface can be exercised in-process.
+
+pub mod api;
+pub mod config;
+pub mod engine;
+pub mod generation;
+pub mod inference;
+pub mod routes;
+pub mod state;
+pub mod vision;
+
+pub const UPSTREAM_VERSION: &str = "0.2.29";

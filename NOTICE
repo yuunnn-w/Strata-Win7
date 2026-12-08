@@ -1,0 +1,46 @@
+# NOTICE
+
+本项目包含或链接以下第三方组件。分发时请保留各自的版权与许可证文本。
+
+## Strata
+
+- 项目：https://github.com/Niko1221/Strata
+- 许可证：MIT
+- 版权：Copyright (c) 2026 Niko1221 and the Strata contributors
+- 使用方式：源码以固定 commit 引入，作为引擎构建；本项目以补丁系列修改其构建兼容性。
+- Web UI：`web/` 改编自上游 `terminal/serve/web/`（MIT），来源 commit 与修改记录见 `web/UPSTREAM.md`；保留上游版权与许可证。
+
+## 前端第三方
+
+- KaTeX：MIT，离线渲染数学公式；许可证随 `web/vendor/katex/` 分发。
+- Prism：MIT，离线代码语法高亮；许可证随 `web/vendor/prism/` 分发。
+- Outfit 字体：SIL Open Font License 1.1，许可证见 `web/fonts/OFL.txt`。
+
+## VC-LTL5
+
+- 项目：https://github.com/Chuyu-Team/VC-LTL5
+- 许可证：MIT
+- 版权：Copyright (c) Chuyu-Team
+- 使用方式：链接其 CRT 替代库，使二进制在 Windows 7 上使用 `msvcrt.dll`。
+
+## YY-Thunks
+
+- 项目：https://github.com/Chuyu-Team/YY-Thunks
+- 许可证：MIT
+- 版权：Copyright (c) Chuyu-Team
+- 使用方式：链接 `YY_Thunks_for_Win7.obj`，为 Win8+ API 提供运行时回退。
+
+## NVIDIA CUDA Runtime
+
+- 组件：`cudart64_110.dll`、`cublas64_11.dll`、`cublasLt64_11.dll`（CUDA 11.4.2）
+- 许可证：NVIDIA CUDA Toolkit End User License Agreement（EULA）
+- 使用方式：随应用再分发运行时 DLL；不包含开发工具、头文件或驱动。
+- 来源：https://developer.nvidia.com/cuda-toolkit
+
+## 模型权重
+
+本项目不包含 Qwen4 或其他模型权重。用户需自行从模型发布方获取并遵守其许可证。
+
+## Rust 依赖
+
+Rust crate 的许可证见 `shell/Cargo.lock` 对应 crate 的 `license` 字段；发布时可用 `cargo about` 或 `cargo deny` 生成完整清单。

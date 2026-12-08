@@ -1,0 +1,115 @@
+Subject: DFlash2 static-lambda workaround and optional disable
+Upstream-Area: engine/src/kernels/cuda/dflash2.cu, engine/src/core/dflash2.cpp, engine/src/kernels/cuda/dflash2_absent.cpp
+Guard: STRATA_WIN7_NO_DFLASH2
+Why: nvcc 11.4 cicc crashes on the static local lambda in df2_attn_tc_env_ok; the stub allows a no-DFlash2 profile.
+Remove-When: upstream rewrites the function or the profile moves to CUDA 12+.
+
+diff --git a/engine/src/core/dflash2.cpp b/engine/src/core/dflash2.cpp
+index 613a61dc8..84b93f0ed 100644
+--- a/engine/src/core/dflash2.cpp
++++ b/engine/src/core/dflash2.cpp
+@@ -192,6 +192,12 @@ const Dflash2Drafter::Tensor& Dflash2Drafter::find(const std::string& name) cons
+ }
+ 
+ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err) {
++#if defined(STRATA_WIN7_NO_DFLASH2)
++    (void) path;
++    (void) device;
++    err = "dflash2: not available in this build (Win7 / CUDA 11.4 profile); the MTP or lookup drafter runs instead";
++    return false;
++#endif
+     device_ = device;
+     const OnDevice on_device(device_);
+     std::FILE* f = std::fopen(path.c_str(), "rb");
+@@ -805,7 +811,7 @@ bool Dflash2Drafter::capture(int n, const float* taps, std::string& err) {
+     cudaGraph_t graph = nullptr;
+     cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
+     if (!ok) { if (graph) cudaGraphDestroy(graph); return false; }
+-    if (ce == cudaSuccess) ce = cudaGraphInstantiate(&slot, graph, 0);
++    if (ce == cudaSuccess) ce = cudaGraphInstantiateWithFlags(&slot, graph, 0);
+     if (graph) cudaGraphDestroy(graph);
+     if (ce != cudaSuccess) {
+         err = std::string("dflash2: capture: ") + cudaGetErrorString(ce);
+diff --git a/engine/src/kernels/cuda/dflash2.cu b/engine/src/kernels/cuda/dflash2.cu
+index d849250b8..1a69ea4be 100644
+--- a/engine/src/kernels/cuda/dflash2.cu
++++ b/engine/src/kernels/cuda/dflash2.cu
+@@ -1966,11 +1966,13 @@ bool df2_dev_is_sm80_plus(int dev) {
+     });
+ }
+ 
++static bool df2_attn_tc_env_read() {
++    const char* e = std::getenv("STRATA_DF2_ATTN_TC");
++    return !(e && e[0] == '0');
++}
++
+ bool df2_attn_tc_env_ok() {
+-    static const bool ok = [] {
+-        if (const char* e = std::getenv("STRATA_DF2_ATTN_TC"); e && e[0] == '0') return false;
+-        return true;
+-    }();
++    static const bool ok = df2_attn_tc_env_read();
+     return ok;
+ }
+ 
+diff --git a/engine/src/kernels/cuda/dflash2_absent.cpp b/engine/src/kernels/cuda/dflash2_absent.cpp
+new file mode 100644
+index 000000000..7d2da6fe6
+--- /dev/null
++++ b/engine/src/kernels/cuda/dflash2_absent.cpp
+@@ -0,0 +1,55 @@
++// src/kernels/cuda/dflash2_absent.cpp - the DFlash2 kernel surface of a build without the DFlash2 CUDA sources.
++//
++// The Win7 / CUDA 11.4 profile compiles this file instead of src/kernels/cuda/dflash2.cu: nvcc 11.4's cicc crashes
++// (0xC0000005) on that translation unit.  The host-side drafter (src/core/dflash2.cpp) still exists, and its load()
++// refuses to start under STRATA_WIN7_NO_DFLASH2, so the engine falls back to the MTP or the lookup drafter.  These
++// definitions only satisfy the linker; every one is a no-op.
++#include "strata/kernels/dflash2.hpp"
++
++namespace strata::kernels {
++
++void df2_conv(const float*, const float*, int, const float*, const float*, float*, int, int, int, void*) {}
++void df2_rope_table(const int32_t*, int, float, float*, void*) {}
++void df2_norm_rope(const float*, int, const float*, const int32_t*, const float*, float*, int, int, int, float, void*) {}
++void df2_copy_rows(const float*, float*, const int32_t*, int, int, int, void*) {}
++
++void df2_attention(const float*, const float*, const float*, const float*, const float*, const int32_t*, int, int, int, int,
++                   float*, void*, float*, void*, const int64_t*, const int32_t*, bool) {}
++void df2_attention(const float*, const float*, const float*, const float*, const float*, const int32_t*, int, int, float*,
++                   void*, float*, void*, const int64_t*, const int32_t*, bool) {}
++bool df2_bf16_ring_supported() { return false; }
++void df2_attention_bf16(const float*, const uint16_t*, const uint16_t*, const float*, const float*, const int32_t*, int, int,
++                        int, int, float*, void*, float*, void*, const int64_t*, const int32_t*, bool) {}
++
++void df2_rope_inv(float, double*, void*) {}
++void df2_rope_table_inv(const int32_t*, int, const double*, float*, void*) {}
++void df2_iota_pos(int32_t*, int32_t, int, void*) {}
++void df2_rope_table_cpu(const int32_t*, int, float, float*) {}
++void df2_gemm_variant(int) {}
++void df2_attention_variant(int) {}
++void df2_attention_chunk(int) {}
++void df2_gemm(const Df2Mat*, int, const void*, const float*, int, int, void*, bool) {}
++void df2_quant_rows(const float*, int, int, void*, float*, void*) {}
++void df2_rms_quant(const float*, const float*, float*, int, int, float, void*, float*, void*) {}
++void df2_conv_quant(const float*, const float*, int, const float*, int, int, int, void*, float*, void*) {}
++void df2_swiglu_quant(const float*, const float*, int, int, void*, float*, void*) {}
++void df2_q8_tile(const void*, void*, void*, int, int64_t, void*) {}
++void df2_q4_tile(const void*, void*, void*, int, int64_t, void*) {}
++void df2_conv_rms_quant(const float*, const float*, int, const float*, float*, const float*, float*, int, int, int, float,
++                        void*, float*, void*) {}
++void df2_norm_rope_qk(const float*, const float*, const float*, const float*, const float*, float*, float*, int, int, int,
++                      float, void*) {}
++void df2_kv_ring(const float*, const float*, const float*, const int32_t*, const float*, float*, float*, int, int, int,
++                 float, void*, int64_t*, const int32_t*) {}
++void df2_kv_ring_bf16(const float*, const float*, const float*, const int32_t*, const float*, uint16_t*, uint16_t*, int, int,
++                      int, float, void*, int64_t*, const int32_t*) {}
++void df2_topk(const float*, int, const int32_t*, int, uint32_t*, float*, int32_t*, void*) {}
++void df2_select(const float*, const float*, const int32_t*, const uint16_t*, const uint16_t*, int, int, const int32_t*,
++                int32_t*, float*, void*, bool) {}
++void df2_select(const float*, const float*, const int32_t*, const uint16_t*, const uint16_t*, int, int, const int32_t*,
++                int32_t*, float*, void*, bool, float*) {}
++void df2_tap_gr(const float*, int64_t, const float*, int64_t, const float*, int64_t, float*, int64_t, int, int64_t, int,
++                void*) {}
++void df2_tap_rows(const float*, float*, int64_t, int64_t, int, int, void*) {}
++
++}  // namespace strata::kernels

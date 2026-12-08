@@ -1,0 +1,30 @@
+# 构建产物
+/build/
+/dist/
+/shell/target/
+/vendor/strata/
+/tools/ninja.exe
+
+# 日志与临时文件
+*.log
+*.obj
+*.pdb
+*.ilk
+*.exp
+
+# 本地工具/环境
+/.vs/
+/.vscode/
+__pycache__/
+*.pyc
+
+# 资产二进制：只提交 assets.lock 与说明；CI/本地脚本按 lock 下载
+/assets/win7/vc-ltl/
+/assets/win7/yy-thunks/
+/assets/win7/cuda/
+
+# 本地补丁检查临时目录
+.upstream/
+
+# 本地实验（mock 引擎、截图、临时脚本）
+/.research/

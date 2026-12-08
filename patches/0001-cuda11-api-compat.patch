@@ -1,0 +1,340 @@
+Subject: CUDA 12 launch/graph API compatibility for CUDA 11.4
+Upstream-Area: engine/include/strata/kernels, engine/src/kernels/cuda, engine/src/core, engine/src/qwen35
+Guard: CUDART_VERSION < 12000 / >= 12000
+Why: CUDA 11.4 has no cluster/PDL/launch-attribute API; the Win7 474.11 driver caps the toolkit at 11.4.
+Remove-When: upstream requires CUDA 12, or the profile moves to a newer driver/toolkit.
+
+diff --git a/engine/include/strata/cuda/cuda11_compat.hpp b/engine/include/strata/cuda/cuda11_compat.hpp
+new file mode 100644
+index 000000000..a910f086e
+--- /dev/null
++++ b/engine/include/strata/cuda/cuda11_compat.hpp
+@@ -0,0 +1,57 @@
++// include/strata/cuda/cuda11_compat.hpp - the CUDA 12 launch-attribute API on a CUDA 11.x toolkit.
++//
++// The kernel launches that can carry a thread-block cluster or a programmatic edge use cudaLaunchConfig_t,
++// cudaLaunchAttribute and cudaLaunchKernelEx, which CUDA 12.0 introduced.  A CUDA 11.4 build compiles the same
++// sources; every caller checks the card (sm_90+), the kernel's PTX/binary version and the cluster occupancy before
++// it reaches one of these launches, so on the cards a CUDA 11.x toolkit can target (sm_86 here) the functions below
++// are only compiled, never taken.  Builds with CUDA 12 or newer use the toolkit's own declarations.
++#pragma once
++
++#include <cuda_runtime.h>
++
++#if !defined(__HIPCC__) && defined(CUDART_VERSION) && CUDART_VERSION < 12000
++
++#include <cstddef>
++#include <utility>
++
++enum cudaLaunchAttributeID {
++    cudaLaunchAttributeIgnore = 0,
++    cudaLaunchAttributeClusterDimension = 15,
++    cudaLaunchAttributeProgrammaticStreamSerialization = 22,
++};
++
++struct cudaLaunchAttributeValue {
++    struct {
++        unsigned int x, y, z;
++    } clusterDim;
++    int programmaticStreamSerializationAllowed;
++};
++
++struct cudaLaunchAttribute {
++    cudaLaunchAttributeID id;
++    cudaLaunchAttributeValue val;
++};
++
++struct cudaLaunchConfig_t {
++    dim3 gridDim;
++    dim3 blockDim;
++    size_t dynamicSmemBytes;
++    cudaStream_t stream;
++    cudaLaunchAttribute* attrs;
++    unsigned int numAttrs;
++};
++
++inline cudaError_t cudaOccupancyMaxActiveClusters(int* numClusters, const void* /*func*/,
++                                                  const cudaLaunchConfig_t* /*config*/) {
++    if (numClusters != nullptr) *numClusters = 0;
++    return cudaErrorNotSupported;
++}
++
++template <typename... KArgs, typename... Args>
++inline cudaError_t cudaLaunchKernelEx(const cudaLaunchConfig_t* config, void (*kernel)(KArgs...), Args&&... args) {
++    kernel<<<config->gridDim, config->blockDim, config->dynamicSmemBytes, config->stream>>>(
++        std::forward<Args>(args)...);
++    return cudaGetLastError();
++}
++
++#endif  // CUDA < 12.0
+diff --git a/engine/include/strata/kernels/pdl.hpp b/engine/include/strata/kernels/pdl.hpp
+index 13937cc6a..dd7de732e 100644
+--- a/engine/include/strata/kernels/pdl.hpp
++++ b/engine/include/strata/kernels/pdl.hpp
+@@ -78,7 +78,7 @@ __device__ __forceinline__ void pdl_trigger() {
+ template <typename... KArgs, typename... Args>
+ inline void launch_pdl(void (*kernel)(KArgs...), dim3 grid, dim3 block, size_t smem, cudaStream_t stream,
+                        Args&&... args) {
+-#if !defined(__HIPCC__)
++#if !defined(__HIPCC__) && defined(CUDART_VERSION) && CUDART_VERSION >= 12000
+     // BW-MEASURE: inside the verify recorder with STRATA_DF_PDL on, the two notes below say whether a launch got the programmatic edge
+     if (pdl_scope() && pdl_launch_ok((const void*) kernel, stream)) {
+         strata::dispatch::note("pdl: launch with a programmatic edge");
+diff --git a/engine/src/core/expert_cache.cpp b/engine/src/core/expert_cache.cpp
+index f1d75f1e3..4361feb22 100644
+--- a/engine/src/core/expert_cache.cpp
++++ b/engine/src/core/expert_cache.cpp
+@@ -342,13 +342,21 @@ struct Vmm {
+ 
+ template <class F> bool entry(const char* name, F& f) {
+     void* p = nullptr;
++#if CUDART_VERSION >= 12000
+     cudaDriverEntryPointQueryResult q{};
++#endif
+ #if CUDART_VERSION >= 12050
+     const cudaError_t e = cudaGetDriverEntryPointByVersion(name, &p, 12000, cudaEnableDefault, &q);
+-#else
++#elif CUDART_VERSION >= 12000
+     const cudaError_t e = cudaGetDriverEntryPoint(name, &p, cudaEnableDefault, &q);
++#else
++    const cudaError_t e = cudaGetDriverEntryPoint(name, &p, cudaEnableDefault);
++#endif
++    if (e != cudaSuccess
++#if CUDART_VERSION >= 12000
++        || q != cudaDriverEntryPointSuccess
+ #endif
+-    if (e != cudaSuccess || q != cudaDriverEntryPointSuccess || p == nullptr) {
++        || p == nullptr) {
+         (void) cudaGetLastError();
+         return false;
+     }
+diff --git a/engine/src/core/mtp.cpp b/engine/src/core/mtp.cpp
+index 292ed0ba6..9268c8663 100644
+--- a/engine/src/core/mtp.cpp
++++ b/engine/src/core/mtp.cpp
+@@ -1680,7 +1680,7 @@ bool finish_capture(cudaStream_t cs, bool ok, cudaGraphExec_t& exec, const char*
+         return false;
+     }
+     cudaGraphExec_t got = nullptr;   // (a failed instantiate leaves nothing in the member)
+-    const cudaError_t ie = ce != cudaSuccess ? ce : cudaGraphInstantiate(&got, graph, 0);
++    const cudaError_t ie = ce != cudaSuccess ? ce : cudaGraphInstantiateWithFlags(&got, graph, 0);
+     if (ie != cudaSuccess) {
+         if (graph) cudaGraphDestroy(graph);
+         err = std::string("mtp: ") + what + " capture: " + cudaGetErrorString(ie);   // the status that failed
+diff --git a/engine/src/core/remote_experts.cpp b/engine/src/core/remote_experts.cpp
+index 7fc2f5f73..b180b5503 100644
+--- a/engine/src/core/remote_experts.cpp
++++ b/engine/src/core/remote_experts.cpp
+@@ -85,7 +85,14 @@ bool RemoteExperts::preflight(int device, double& free_gib, std::string& err) {
+     // before the device's context exists, so first thing; STRATA_REMOTE_SPIN=0 keeps the driver's default.
+ #if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL)
+     const char* spin = std::getenv("STRATA_REMOTE_SPIN");
+-    if (!(spin && spin[0] == '0')) cudaInitDevice(device, cudaDeviceScheduleSpin | cudaDeviceMapHost, 0);
++    if (!(spin && spin[0] == '0')) {
++#if defined(CUDART_VERSION) && CUDART_VERSION >= 12000
++        cudaInitDevice(device, cudaDeviceScheduleSpin | cudaDeviceMapHost, 0);
++#else
++        cudaSetDevice(device);
++        cudaSetDeviceFlags(cudaDeviceScheduleSpin | cudaDeviceMapHost);
++#endif
++    }
+     cudaGetLastError();
+ #endif
+     // HIP has no cudaInitDevice equivalent; retain its default scheduling policy.
+diff --git a/engine/src/core/session.cpp b/engine/src/core/session.cpp
+index a8806b21f..8e1abfab9 100644
+--- a/engine/src/core/session.cpp
++++ b/engine/src/core/session.cpp
+@@ -365,7 +365,7 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
+                       cudaGetErrorString(ce) + " (a synchronous call in the layer?)";
+                 return false;
+             }
+-            if (cudaGraphInstantiate(out, graph, 0) != cudaSuccess) {
++            if (cudaGraphInstantiateWithFlags(out, graph, 0) != cudaSuccess) {
+                 err = "session_capture: instantiate failed at layer " + std::to_string(l);
+                 return false;
+             }
+@@ -1021,7 +1021,7 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
+         err = std::string("session_capture_token: end capture: ") + cudaGetErrorString(ce);
+         return false;
+     }
+-    const cudaError_t ie = cudaGraphInstantiate(&tg.exec, graph, 0);
++    const cudaError_t ie = cudaGraphInstantiateWithFlags(&tg.exec, graph, 0);
+     cudaGraphDestroy(graph);
+     if (ie != cudaSuccess) {
+         err = std::string("session_capture_token: instantiate: ") + cudaGetErrorString(ie);
+diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
+index 71965015b..4d707f668 100644
+--- a/engine/src/core/verify.cpp
++++ b/engine/src/core/verify.cpp
+@@ -4352,7 +4352,9 @@ bool Verifier::capture(int T, std::string& err) {
+ #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
+     if (graph_prio_on()) {   // STRATA_GRAPH_PRIO: the nodes run at their own (captured or repaired) priorities
+         apply_node_priorities(graph, T);
++#if defined(CUDART_VERSION) && CUDART_VERSION >= 12000
+         iflags = cudaGraphInstantiateFlagUseNodePriority;
++#endif
+     }
+ #endif
+ #if defined(STRATA_USE_HIP)
+@@ -6588,7 +6590,8 @@ void Verifier::note_prio_tail(cudaStream_t on, int prio) {
+ // capture copied none from the streams (design 1's R1: some drivers read back 0 everywhere), each priority stream's
+ // nodes are found by walking its noted tails back to the noted forks and the attribute is set per node.
+ void Verifier::apply_node_priorities(cudaGraph_t graph, int T) {
+-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
++#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && \
++    defined(CUDART_VERSION) && CUDART_VERSION >= 12000
+     int lo = 0, hi = 0;
+     if (cudaDeviceGetStreamPriorityRange(&lo, &hi) != cudaSuccess) { (void) cudaGetLastError(); return; }
+     auto histogram = [&](std::map<int, int>& h) {
+@@ -6655,14 +6658,14 @@ bool Verifier::instantiate_evicting(cudaGraphExec_t& ex, cudaGraph_t graph, cons
+     capture_oom_ = false;
+     graphs_made_counter().fetch_add(1, std::memory_order_relaxed);
+     cudaGraphExec_t got = nullptr;
+-    cudaError_t ie = cudaGraphInstantiate(&got, graph, flags);
++    cudaError_t ie = cudaGraphInstantiateWithFlags(&got, graph, flags);
+     int freed = 0;
+     for (bool evicted = true; ie == cudaErrorMemoryAllocation && evicted;) {
+         (void) cudaGetLastError();
+         if (!evict_batch_graph(key, evicted, err)) return false;
+         if (evicted) {
+             ++freed;
+-            ie = cudaGraphInstantiate(&got, graph, flags);
++            ie = cudaGraphInstantiateWithFlags(&got, graph, flags);
+         }
+     }
+     if (freed > 0)
+@@ -6675,7 +6678,7 @@ bool Verifier::instantiate_evicting(cudaGraphExec_t& ex, cudaGraph_t graph, cons
+         if (!evict_window_graph(keep_t, evicted, err)) return false;
+         if (evicted) {
+             ++freed_sizes;
+-            ie = cudaGraphInstantiate(&got, graph, flags);
++            ie = cudaGraphInstantiateWithFlags(&got, graph, flags);
+         }
+     }
+     if (freed_sizes > 0)
+diff --git a/engine/src/core/vmm.cpp b/engine/src/core/vmm.cpp
+index 3336a49d7..0d3142599 100644
+--- a/engine/src/core/vmm.cpp
++++ b/engine/src/core/vmm.cpp
+@@ -23,14 +23,22 @@ struct Api {
+ };
+ 
+ template <class F> bool resolve(const char* name, F& f) {
++#if CUDART_VERSION >= 12000
+     cudaDriverEntryPointQueryResult q{};
++#endif
+     void* p = nullptr;
+ #if CUDART_VERSION >= 12050
+     const cudaError_t e = cudaGetDriverEntryPointByVersion(name, &p, 12000, cudaEnableDefault, &q);
+-#else   // the versioned query arrived in CUDA 12.5
++#elif CUDART_VERSION >= 12000
+     const cudaError_t e = cudaGetDriverEntryPoint(name, &p, cudaEnableDefault, &q);
++#else   // 11.x: no query result
++    const cudaError_t e = cudaGetDriverEntryPoint(name, &p, cudaEnableDefault);
++#endif
++    if (e != cudaSuccess
++#if CUDART_VERSION >= 12000
++        || q != cudaDriverEntryPointSuccess
+ #endif
+-    if (e != cudaSuccess || q != cudaDriverEntryPointSuccess || p == nullptr) {
++        || p == nullptr) {
+         (void) cudaGetLastError();
+         return false;
+     }
+diff --git a/engine/src/kernels/cuda/fused_gr.cu b/engine/src/kernels/cuda/fused_gr.cu
+index d9898fe7b..ca480e4b4 100644
+--- a/engine/src/kernels/cuda/fused_gr.cu
++++ b/engine/src/kernels/cuda/fused_gr.cu
+@@ -5021,7 +5021,7 @@ template <int K, int PF>
+ static void gr_down_pf_launch(const GrMulti& m, float* part, float* ssg, cudaStream_t st) {
+     constexpr size_t sm = (size_t) K * N * sizeof(float);
+     static bool done[64] = {};
+-    set_attr_once_per_device(done, [] {
++    set_attr_once_per_device(done, [sm] {
+         cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, 1, PF>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sm);
+         cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, 1, PF>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+     });
+@@ -5053,7 +5053,7 @@ template <int K, int R2V>
+ static void gr_down_rb_launch(const GrMulti& m, float* part, float* ssg, cudaStream_t st) {
+     constexpr size_t sm = (size_t) K * N * sizeof(float);
+     static bool done[64] = {};
+-    set_attr_once_per_device(done, [] {
++    set_attr_once_per_device(done, [sm] {
+         cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, R2V, 0, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sm);
+         cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, R2V, 0, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+     });
+@@ -6707,7 +6707,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
+     constexpr size_t down_smem = kDownDynXn ? (size_t) D * 4 : 0;
+     if (kDownDynXn) {
+         static bool done[64] = {};   // the attribute belongs to each device, not the process (a layer split runs this on several cards)
+-        set_attr_once_per_device(done, [] {
++        set_attr_once_per_device(done, [down_smem] {
+             cudaFuncSetAttribute(gr_down_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) down_smem);
+             cudaFuncSetAttribute(gr_down_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) down_smem);
+         });
+@@ -7036,7 +7036,7 @@ int rdna_gr_check(int dev, std::string* why) {
+                 rdna_gr_read_multi(a[1], T, set[1].xn, st, nullptr, 0);
+                 gok = cudaStreamEndCapture(st, &g) == cudaSuccess;
+             }
+-            if (gok) gok = cudaGraphInstantiate(&ge, g, 0) == cudaSuccess;
++            if (gok) gok = cudaGraphInstantiateWithFlags(&ge, g, 0) == cudaSuccess;
+             if (gok) gok = cudaGraphLaunch(ge, st) == cudaSuccess && cudaStreamSynchronize(st) == cudaSuccess;
+             if (verdict == 2 && !gok) {
+                 *why = "capturing the read into a graph failed";
+diff --git a/engine/src/kernels/cuda/qsa_decode_attn.cu b/engine/src/kernels/cuda/qsa_decode_attn.cu
+index 543bafbba..013d00404 100644
+--- a/engine/src/kernels/cuda/qsa_decode_attn.cu
++++ b/engine/src/kernels/cuda/qsa_decode_attn.cu
+@@ -387,7 +387,8 @@ __device__ __forceinline__ QsaAttnPools unpack_attn_slot(const QsaAttnSlotPtrs&
+     else { p.k_q = (const int8_t*) x.k; p.v_q4 = (const uint8_t*) x.v; p.k_scale = x.ks; }
+     return p;
+ }
+-#if defined(__HIPCC__) || defined(STRATA_EXPERIMENTAL_SM60) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700)
++#if defined(__HIPCC__) || defined(STRATA_EXPERIMENTAL_SM60) || !defined(CUDART_VERSION) || CUDART_VERSION < 11070 || \
++    (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700)
+ #define STRATA_ATTN_GRID_CONSTANT const
+ #else
+ #define STRATA_ATTN_GRID_CONSTANT const __grid_constant__
+diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cuda/qsa_prompt_attn.cu
+index ce15a903d..b9c2da637 100644
+--- a/engine/src/kernels/cuda/qsa_prompt_attn.cu
++++ b/engine/src/kernels/cuda/qsa_prompt_attn.cu
+@@ -197,7 +197,7 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __res
+         return page >= 0 ? (page * n_kv_heads + kvh) * page_size + (cell % page_size) : -1;
+     };
+     auto fetch = [&](int c0) {
+-        if constexpr (PREFETCH) {
++        if constexpr (KV_MODE == 1 && PF) {
+ #pragma unroll
+             for (int j = 0; j < PPT; ++j) {
+                 const int i = t + j * THREADS, c = i / KP, pc = i % KP;
+diff --git a/engine/src/kernels/cuda/sampler.cu b/engine/src/kernels/cuda/sampler.cu
+index b57cc765c..0410ead2c 100644
+--- a/engine/src/kernels/cuda/sampler.cu
++++ b/engine/src/kernels/cuda/sampler.cu
+@@ -1323,9 +1323,9 @@ int2* split_scratch(void* stream, size_t entries) {
+ }  // namespace
+ 
+ bool sample_greedy_cluster(const float* logits, int n_tokens, int n_vocab, int* out, void* stream) {
+-#if defined(__HIPCC__)
++#if defined(__HIPCC__) || !defined(CUDART_VERSION) || CUDART_VERSION < 12000
+     (void) logits; (void) n_tokens; (void) n_vocab; (void) out; (void) stream;
+-    return false;
++    return false;   // no thread-block clusters before CUDA 12.0 (and none below sm_90)
+ #else
+     if (n_tokens <= 0 || n_vocab <= 0) return true;
+     if (n_tokens > 65535) return false;
+diff --git a/engine/src/qwen35/q36_engine.cu b/engine/src/qwen35/q36_engine.cu
+index ac5208379..0df18ba0a 100644
+--- a/engine/src/qwen35/q36_engine.cu
++++ b/engine/src/qwen35/q36_engine.cu
+@@ -3616,7 +3616,7 @@ struct Engine {
+             CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
+             body();
+             const cudaError_t ec = cudaStreamEndCapture(st, &graph);
+-            const cudaError_t ei = (ec == cudaSuccess && graph != nullptr) ? cudaGraphInstantiate(&gx, graph, 0) : ec;
++            const cudaError_t ei = (ec == cudaSuccess && graph != nullptr) ? cudaGraphInstantiateWithFlags(&gx, graph, 0) : ec;
+             if (graph != nullptr) (void) cudaGraphDestroy(graph);
+             if (ei != cudaSuccess) {
+                 if (strata::core::volta_forever_active()) {

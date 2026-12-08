@@ -1,0 +1,149 @@
+//! Shared state: settings, the engine, the tokenizer, metrics and the request log.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde::Serialize;
+use strata_tokenizer::Tokenizer;
+use tokio::sync::{Mutex, Semaphore};
+
+use crate::engine::EngineSupervisor;
+use crate::vision::VisionService;
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub host: String,
+    pub port: u16,
+    pub model_name: String,
+    pub model_dir: Option<PathBuf>,
+    pub model_aliases: Vec<String>,
+    pub api_keys: Vec<String>,
+    pub ctx: u32,
+    pub parallel: u32,
+    pub max_queue: usize,
+    pub queue_timeout_s: u64,
+    pub request_log: usize,
+    pub vision_enabled: bool,
+    pub vision_exe: Option<PathBuf>,
+    pub mmproj: Option<PathBuf>,
+    pub vision_model: Option<PathBuf>,
+    pub vision_gpu: bool,
+    pub vision_max_tokens: u32,
+    pub vision_threads: u32,
+    pub allow_remote_images: bool,
+    pub cors_origins: Vec<String>,
+    pub allowed_hosts: Vec<String>,
+    pub web_dir: Option<PathBuf>,
+    pub config_path: Option<PathBuf>,
+    pub engine_args: usize,
+}
+
+impl Settings {
+    pub fn loopback(&self) -> bool {
+        matches!(self.host.as_str(), "127.0.0.1" | "::1" | "localhost")
+    }
+}
+
+pub struct AppState {
+    pub settings: Settings,
+    pub tokenizer: Option<Arc<Tokenizer>>,
+    pub engine: Arc<EngineSupervisor>,
+    pub vision: Option<Arc<VisionService>>,
+    pub metrics: Metrics,
+    pub requests: Mutex<VecDeque<RequestRecord>>,
+    pub queue: Arc<Semaphore>,
+    pub started: Instant,
+    /// One generation at a time (0.1.0 is serial; `--parallel` is only passed to the engine).
+    pub generation: Mutex<()>,
+}
+
+impl AppState {
+    pub fn new(
+        settings: Settings,
+        tokenizer: Option<Arc<Tokenizer>>,
+        engine: Arc<EngineSupervisor>,
+    ) -> Self {
+        Self::with_vision(settings, tokenizer, engine, None)
+    }
+
+    pub fn with_vision(
+        settings: Settings,
+        tokenizer: Option<Arc<Tokenizer>>,
+        engine: Arc<EngineSupervisor>,
+        vision: Option<Arc<VisionService>>,
+    ) -> Self {
+        let max_queue = settings.max_queue.max(1);
+        let request_log = settings.request_log;
+        Self {
+            settings,
+            tokenizer,
+            engine,
+            vision,
+            metrics: Metrics::default(),
+            requests: Mutex::new(VecDeque::with_capacity(request_log.max(1))),
+            queue: Arc::new(Semaphore::new(max_queue)),
+            started: Instant::now(),
+            generation: Mutex::new(()),
+        }
+    }
+
+    pub fn web_dir(&self) -> Option<PathBuf> {
+        self.settings.web_dir.clone().or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("web")))
+                .filter(|d| d.is_dir())
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Metrics {
+    pub requests_total: AtomicU64,
+    pub requests_ok: AtomicU64,
+    pub requests_failed: AtomicU64,
+    pub prompt_tokens: AtomicU64,
+    pub completion_tokens: AtomicU64,
+    pub cached_tokens: AtomicU64,
+    pub decode_ms: AtomicU64,
+    pub prefill_ms: AtomicU64,
+    pub cancelled: AtomicU64,
+    pub rejected: AtomicU64,
+    pub active: AtomicU64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RequestRecord {
+    pub id: String,
+    pub started: f64,
+    pub endpoint: String,
+    pub model: String,
+    pub state: &'static str,
+    pub stream: bool,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_tokens: u64,
+    pub prompt_ms: f64,
+    pub decode_ms: f64,
+    pub tok_s: f64,
+    pub finish: String,
+    pub error: Option<String>,
+    pub input: String,
+    pub output: String,
+    pub reasoning: String,
+    pub response: String,
+}
+
+impl AppState {
+    pub async fn record(&self, record: RequestRecord) {
+        let cap = self.settings.request_log.max(1);
+        let mut log = self.requests.lock().await;
+        log.push_front(record);
+        while log.len() > cap {
+            log.pop_back();
+        }
+    }
+}
