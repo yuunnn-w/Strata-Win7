@@ -247,3 +247,30 @@ cublas/cudart 导入）。Analyzer 在 Git Bash 下要把 `MSYS_NO_PATHCONV=1 MS
 **Web/HTTP**：真实 Qwen4 tokenizer（fixture GGUF）+ Python mock 引擎的 5 个 axum e2e 测试通过：
 非流式、SSE、思考/正文分离、工具调用、health/models。Playwright 驱动真实 Chrome 打开
 `http://127.0.0.1:8099/` 与 `/monitor.html`：无 JS 错误，能发消息并显示回复。
+
+## 2026-12-09：0.2.0 `strata-q4-lite` 在 CUDA 11.4 / MSVC 19.29 下的 compile spike
+
+**命令**：`tools/build-q4lite-spike.ps1`（configure + 构建 `strata-q4-lite` 目标）。
+
+**结果**：链接成功，`build/q4lite/strata-q4-lite.exe` 约 110.9 MB；`strata-q4-lite 0.1.77` 可启动。
+
+**必须的修改（已固化为 `patches/0006-q4lite-cuda11.patch`）**
+
+1. `cudaGraphInstantiate(&exec, graph, 0)`（CUDA 12 的 3 参形式）→ `cudaGraphInstantiateWithFlags`，共 8 处
+   （`q4_engine.cu` 7 处、`q4_mtp.cu` 1 处）。
+2. `cuda_fp8.h`（CUDA 11.8+）→ 新增 `engine/include/strata/cuda/fp8_soft.hpp`：软件 E4M3
+   （构造/转 float），`q4_qsa_bw.cu` 用 `CUDART_VERSION` 条件包含。FP8 scorer 是 opt-in
+   （`STRATA_BW_Q4_QSA_FP8`，默认关），sm_86 不会走到。
+3. `cuda11_compat.hpp` 的 `cudaLaunchKernelEx` 含 `<<<>>>`（nvcc 专有）→ `__CUDACC__` 分支，
+   host 编译器得到返回 `cudaErrorNotSupported` 的 stub。
+4. `src/q4lite/CMakeLists.txt` 末尾新增 `Q4LITE_WIN7_COMPAT` 块：`include_directories(CUDAToolkit_INCLUDE_DIRS)`、
+   `/FI<cuda11_compat.hpp>`、`/EHsc`。`-DQ4LITE_WIN7_COMPAT=<abs path>` 由构建脚本传入。
+5. `q4_serve_batch.hpp` 的 `Sl`（函数内局部类）→ 命名空间作用域；`GenReq` 限定为 `serve_detail::GenReq`。
+   MSVC 19.29 在 C++20 下用 `std::construct_at` 拒绝函数局部类做 `std::vector` 元素。
+6. 构建侧：CUDA 17 标准、`cuda11_compat.hpp` 预包含、`Q4LITE_VENDORED_ZSTD=ON`（不依赖系统 zstd）。
+
+**Win7 链接结果**：再加 `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` 与 VC-LTL5/YY-Thunks 链接参数后，
+`strata-q4-lite.exe` 的导入仅 `KERNEL32.dll`、`cudart64_110.dll`，`win7_audit.py` findings 为空。
+
+**未做**：真实 `.strata` 权重加载、显存/速度、Rust 侧 `EngineKind::Q4Lite` 与 `BGEN` 批处理协议。
+这些是 0.2.0 的后续工作；本次结论是**编译、链接与 Win7 导入路径已通**。

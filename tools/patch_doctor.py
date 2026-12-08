@@ -20,6 +20,7 @@ GUARD_MARKERS = {
     "0003-gdn-movmatrix-fallback.patch": ["__shfl_sync", "movmatrix"],
     "0004-dflash2-enable.patch": ["df2_attn_tc_env_read", "STRATA_WIN7_NO_DFLASH2"],
     "0005-win7-cpu-sets.patch": ["STRATA_WIN7_CPU_AFFINITY", "GetProcAddress", "GetThreadGroupAffinity"],
+    "0006-q4lite-cuda11.patch": ["Q4LITE_WIN7_COMPAT", "cudaGraphInstantiateWithFlags", "fp8_soft"],
 }
 
 

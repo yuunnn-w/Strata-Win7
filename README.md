@@ -28,6 +28,7 @@ CUDA 11.4.2
 - **CUDA DLL**：`cudart64_110.dll`、`cublas64_11.dll`、`cublasLt64_11.dll`，随包分发。
 - **0.1.0**：GGUF 路径（Qwen4-35B-A3B 的 Unsloth UD / ISTA GSQ-RCO）+ 视觉（图片输入）+ OpenAI Chat Completions（流式/工具/思考）+ 监控。
 - **0.2.0**：Strata 官方 `.strata` 格式（Compact / Balanced / Ultra）+ `strata-q4-lite`。
+  进展：`strata-q4-lite.exe` 已在 CUDA 11.4 / MSVC 19.29 下编译并启动（`patches/0006-q4lite-cuda11.patch`）；真实权重推理与批处理协议待做。
 - **`strata.toml`**：项目根目录的默认配置；`strata-server.exe` 自动读取，改模型路径即可，不用每次填引擎参数。
 - `patches/`：可复现的补丁系列；上游以固定 commit 引入。
 - `.github/workflows/`：CI、周更、上游漂移熔断、release 保留策略。
