@@ -816,9 +816,10 @@ async fn chat_completions(
         }
         let finish = sent_finish.unwrap_or(Finish::Stop);
         yield sse_json(&ChatChunk { id: id.clone(), object: "chat.completion.chunk", created, model: model2.clone(), choices: vec![ChunkChoice { index: 0, delta: Delta::default(), finish_reason: Some(finish.as_str()) }], usage: None });
-        if include_usage {
-            yield sse_json(&ChatChunk { id: id.clone(), object: "chat.completion.chunk", created, model: model2.clone(), choices: vec![], usage: Some(usage) });
-        }
+        // Always the usage chunk: the web page reads tokens and tok/s from it (an empty-choices
+        // chunk is ignored by other clients), and `include_usage` only ever added this same chunk.
+        let _ = include_usage;
+        yield sse_json(&ChatChunk { id: id.clone(), object: "chat.completion.chunk", created, model: model2.clone(), choices: vec![], usage: Some(usage) });
         yield Ok(Event::default().data("[DONE]"));
         state.metrics.active.fetch_sub(1, Ordering::Relaxed);
     };
