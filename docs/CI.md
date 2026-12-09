@@ -213,9 +213,9 @@ GitHub 托管 runner 没有 CUDA 11.4 + VS2019 组合；如需全托管，可安
 
 不要在日志中打印 PAT。`gh variable set` 只在 drift/恢复步骤使用。
 
-### 6.1 已知缺口（M2 前）
+### 6.1 审计基线
 
-引擎当前仍有 3 个 Win10 CPU Sets 导入。`ci.yml`/`weekly.yml`/`resume.yml` 的审计步骤传入 `--allow-known-gaps`，把 `tools/win7_known_gaps.txt` 中的条目视为已知警告，保证 CI 可见但不误报为“零缺失”。M2 完成 CPU Sets 回退后，删除该参数和 known-gaps 文件，审计必须真正归零。
+三个二进制（引擎、视觉、外壳）的导入审计必须归零；`tools/win7_known_gaps.txt` 为空，CI 不传 `--allow-known-gaps`。新增导入会直接失败。
 
 ## 7. 构建缓存
 

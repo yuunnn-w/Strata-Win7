@@ -141,6 +141,11 @@ impl FileConfig {
         self.model.dir.as_ref().map(|p| self.resolve(p))
     }
 
+    /// The [engine] table as argv, with path flags resolved against this file's directory.
+    pub fn engine_argv(&self) -> Vec<String> {
+        self.engine.argv_with_base(Some(&self.base_dir))
+    }
+
     pub fn engine_exe(&self) -> Option<PathBuf> {
         self.engine.exe.as_ref().map(|p| self.resolve(p))
     }
@@ -174,10 +179,37 @@ impl FileConfig {
     }
 }
 
+/// Engine flags whose value is a path.  They are resolved against the config file's directory,
+/// so a package started from anywhere finds its `pack/`, GGUF shards and profile.
+const ENGINE_PATH_KEYS: &[&str] = &[
+    "pack",
+    "native",
+    "native_dense_gguf",
+    "ple_gguf",
+    "expert_profile",
+    "expert_profile_save",
+    "mtp",
+    "draft",
+    "draft_model",
+    "adapter",
+    "lora",
+    "control_vector",
+];
+
+fn is_engine_path_key(key: &str) -> bool {
+    let snake = key.trim_start_matches("--").replace('-', "_");
+    ENGINE_PATH_KEYS.contains(&snake.as_str())
+}
+
 impl EngineSection {
     /// Convert the [engine] table into argv, in sorted key order.
     /// Arrays are joined with commas (the engine's LIST flags use commas).
     pub fn argv(&self) -> Vec<String> {
+        self.argv_with_base(None)
+    }
+
+    /// As [`Self::argv`], resolving path-valued flags against `base` when `Some`.
+    pub fn argv_with_base(&self, base: Option<&Path>) -> Vec<String> {
         let mut out = Vec::new();
         for (key, value) in &self.args {
             if key == "kind" {
@@ -192,8 +224,21 @@ impl EngineSection {
                 toml::Value::Boolean(true) => out.push(flag),
                 toml::Value::Boolean(false) => {}
                 toml::Value::String(s) => {
+                    let resolved = match base {
+                        Some(base) if is_engine_path_key(&key) => {
+                            let p = Path::new(s);
+                            if p.is_absolute() {
+                                s.clone()
+                            } else {
+                                // Forward slashes: the engine and its logs take them on every platform,
+                                // and a Windows path in a .cmd/.toml needs no escaping.
+                                base.join(p).display().to_string().replace(std::path::MAIN_SEPARATOR, "/")
+                            }
+                        }
+                        _ => s.clone(),
+                    };
                     out.push(flag);
-                    out.push(s.clone());
+                    out.push(resolved);
                 }
                 toml::Value::Integer(i) => {
                     out.push(flag);
@@ -270,6 +315,24 @@ enabled = true
 exe = "strata-vision.exe"
 mmproj = "mmproj-BF16.gguf"
 "#;
+
+    #[test]
+    fn engine_paths_resolve_against_the_config_dir() {
+        let cfg: FileConfig = toml::from_str(r#"
+[engine]
+pack = "pack-trunk40"
+native = "trunk40.gguf"
+native_dense_gguf = "C:/abs/trunk40.gguf"
+prefill = 4096
+"#).unwrap();
+        let mut cfg = cfg;
+        cfg.base_dir = PathBuf::from("D:/delivery");
+        let argv = cfg.engine_argv();
+        assert!(argv.contains(&"D:/delivery/pack-trunk40".to_string()), "{argv:?}");
+        assert!(argv.contains(&"D:/delivery/trunk40.gguf".to_string()), "{argv:?}");
+        assert!(argv.contains(&"C:/abs/trunk40.gguf".to_string()), "{argv:?}");
+        assert!(argv.contains(&"4096".to_string()));
+    }
 
     #[test]
     fn engine_kind_is_not_an_engine_flag() {

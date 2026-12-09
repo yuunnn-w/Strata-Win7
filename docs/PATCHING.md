@@ -135,7 +135,7 @@ done < patches/series
 | 开关 | 默认 | 作用 |
 |---|---|---|
 | `STRATA_WIN7_NO_DFLASH2=1` | 未定义 | 用 `dflash2_absent.cpp` 替代 DFlash2，`load()` 返回错误，回退 MTP |
-| `STRATA_WIN7_CPU_AFFINITY=0` | 未定义 | 关闭 Win7 CPU 亲和性回退（M2） |
+| `STRATA_WIN7_CPU_AFFINITY=0` | 未定义 | 关闭 Win7 CPU 亲和性回退 |
 | `STRATA_EXPERIMENTAL_SM60` | OFF | 不用于本项目的 sm_86 目标 |
 | `STRATA_BUILD_TESTS` | OFF | 发布构建关闭上游测试，减少编译时间 |
 

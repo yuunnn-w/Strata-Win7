@@ -176,7 +176,7 @@ fn main() {
 | 检查 | 工具 | 通过标准 |
 |---|---|---|
 | 静态导入 | `dumpbin /imports` | 无 `api-ms-win-*`；无 Win8+ API（白名单除外） |
-| 依赖分析 | `YY.Depends.Analyzer.exe /Target:6.1.7600 /IgnoreReady` | 报告为空；M2 前仅允许 `tools/win7_known_gaps.txt` 中的 3 个 CPU Sets 条目 |
+| 依赖分析 | `YY.Depends.Analyzer.exe /Target:6.1.7600 /IgnoreReady` | KERNEL32 段无条目（`tools/win7_known_gaps.txt` 已清空） |
 | 启动 | Win7 SP1 x64 + 474.11 | 无加载器/SxS 错误 |
 | 推理 | 同上 | `/health`、一次 chat、一次流式 |
 | Rust 外壳 | 同上 | 启动、HTTP、引擎子进程 |

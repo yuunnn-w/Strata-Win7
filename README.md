@@ -1,121 +1,146 @@
 # Strata-Win7
 
-> 交接/恢复记忆文档：`D:\Code\LLM\Strata-Win7\HANDOFF.md`
+在 **Windows 7 SP1 x64** 上运行 [Strata](https://github.com/Niko1221/Strata) 的 Qwen4-35B-A3B 推理引擎，并附带一个 Rust 实现的 OpenAI 兼容服务器、对话页和监控页。
 
-把 [Strata](https://github.com/Niko1221/Strata) 的 Qwen4 推理引擎带到 **Windows 7 SP1 x64**，并提供一个 Rust 实现的 OpenAI 兼容服务器、ChatGPT 风格的对话页和监控页。
+面向的硬件是最后一代支持 Windows 7 的 NVIDIA 驱动（474.11）所覆盖的 **sm_86** 显卡：RTX 3060 12 GB（开发验证）与 RTX A4000 16 GB（目标）。CUDA 11.4.2 是硬约束。
 
-目标运行环境：
+> 许可证：**GPL-3.0-only**。上游 Strata 为 MIT；VC-LTL5、YY-Thunks、网页组件等第三方许可见 [`NOTICE`](NOTICE)。
 
-```text
-Windows 7 SP1 x64
-NVIDIA GeForce RTX 3060 12GB（开发验证）/ RTX A4000 16GB（最终目标），均为 sm_86
-NVIDIA 474.11（Win7 最后的 R470 驱动）
-CUDA 11.4.2
-```
+## 特性
 
-> 许可证：**GNU GPL v3.0**（本项目）；上游 Strata 为 MIT，第三方组件许可见 `NOTICE`。
+- **OpenAI 兼容 API**：`/v1/chat/completions`（流式/非流式、工具调用、思考内容、停止词、usage）、`/v1/completions`、`/v1/models`。
+- **视觉输入**：`image_url` 的 data URL 或本地路径，由 `strata-vision` 编码后交给引擎；也支持 q4-lite 引擎自带的 `image=` 路径。
+- **对话页与监控页**：离线可用、无 CDN、无 Node 运行时；适配 Win7 的 Chrome 109 / Firefox 115 ESR。
+- **引擎参数全量可达**：类型化参数 + `[engine]` 表 + `--engine-arg` 透传，覆盖上游全部 flag。
+- **可复现的补丁系列**：上游固定 commit + `patches/series`，逐个补丁可审查、可重放。
+- **周更 CI**：上游漂移立即失败并熔断，发布最多保留 4 个 release。
 
-> 当前状态：**0.1.0 实施方案（GGUF + 视觉 + OpenAI 服务 + 网页，多文件）**。0.1.0 只做 GGUF；0.2.0 再做 Strata 官方 `.strata` 格式。交付物是 `strata-server.exe` + `strata-engine.exe` + `strata-vision.exe` + `web/` + CUDA DLL。已验证 CUDA 11.4 构建链、q4_lite 引擎链接、设备探测、依赖审计和 DFlash2 编译；尚未完成 Win7 真机与真实模型推理。方案见 [docs/PLAN-0.1.0.md](docs/PLAN-0.1.0.md)。
+## 运行要求
 
----
+| 组件 | 版本 |
+|---|---|
+| 系统 | Windows 7 SP1 x64（开发机 Windows 10/11 亦可） |
+| 显卡 | RTX 3060 12 GB / RTX A4000 16 GB，sm_86 |
+| 驱动 | 474.11（Win7 最后的 R470 分支） |
+| 运行库 | 随包提供 CUDA 11.4 的 `cudart64_110.dll`、`cublas64_11.dll`、`cublasLt64_11.dll` |
+| 构建 | VS2019 16.11（MSVC 14.29）、CUDA 11.4.2、CMake、Ninja、Rust（nightly 用于 Win7 目标） |
 
-## 这是什么
+## 快速开始（发布包）
 
-- **`strata-server.exe`**：Rust OpenAI Server，含对话页/监控页静态服务。
-- **`strata-engine.exe`**：上游 Strata 引擎（C++/CUDA），CUDA 11.4/C++17/Win7 补丁。
-- **`strata-vision.exe`**：图像编码器（mmproj + own tower），0.1.0 视觉支持。
-- **`web/`**：离线对话页（`/`）+ 监控页（`/monitor`），改编自上游 MIT 网页。
-- **CUDA DLL**：`cudart64_110.dll`、`cublas64_11.dll`、`cublasLt64_11.dll`，随包分发。
-- **0.1.0**：GGUF 路径（Qwen4-35B-A3B 的 Unsloth UD / ISTA GSQ-RCO）+ 视觉（图片输入）+ OpenAI Chat Completions（流式/工具/思考）+ 监控。
-- **0.2.0**：Strata 官方 `.strata` 格式（Compact / Balanced / Ultra）+ `strata-q4-lite`。
-  进展：`strata-q4-lite.exe` 已在 CUDA 11.4 / MSVC 19.29 下编译并启动（`patches/0006-q4lite-cuda11.patch`）；真实权重推理与批处理协议待做。
-- **`strata.toml`**：项目根目录的默认配置；`strata-server.exe` 自动读取，改模型路径即可，不用每次填引擎参数。
-- `patches/`：可复现的补丁系列；上游以固定 commit 引入。
-- `.github/workflows/`：CI、周更、上游漂移熔断、release 保留策略。
+1. 解压发布包到任意目录（路径不要有中文也可以，但建议短路径）。
+2. 把模型文件放进同一目录，或修改 `strata.toml` 指向它们。
+3. 双击或在命令行运行：
 
-## 快速开始（构建机）
+   ```bat
+   strata-server.exe
+   ```
+
+4. 打开 <http://127.0.0.1:8080/>（对话）与 <http://127.0.0.1:8080/monitor.html>（监控）。
+5. OpenAI 客户端把 base URL 指向 `http://127.0.0.1:8080/v1`；默认不需要 API key，绑定非回环地址时必须设置。
+
+## 从源码构建
 
 ```powershell
-# 1. 工具链：VS2019 16.11 + CUDA 11.4.2 + CMake + Ninja + Rust
-#    详见 docs/BUILD.md
-
-# 2. 克隆上游并应用补丁
+# 1. 取上游并应用补丁（也可直接运行 build-engine.ps1，它会读 UPSTREAM.lock）
 git clone https://github.com/Niko1221/Strata.git vendor/strata
 git -C vendor/strata checkout 3f72fa282604d2405e00a73c928c5076bc0c0df0
-Get-Content patches/series | ForEach-Object { git -C vendor/strata apply --3way "patches/$_" }
+Get-Content patches/series | ForEach-Object { git -C vendor/strata apply "patches/$_" }
 
-# 3. 构建引擎
+# 2. 引擎（q4_lite 几何，CUDA 11.4，Win7 CRT）
 .\tools\build-engine.ps1
 
-# 4. 构建视觉编码器
+# 3. 视觉编码器
 .\tools\build-vision.ps1
 
-# 5. 构建外壳
-.\tools\build-shell.ps1
+# 4. Rust 服务器（Win7 目标；不加 -Win7 则构建普通 Windows 版本）
+.\tools\build-shell.ps1 -Win7
 
-# 6. 打包
-.\tools\package.ps1 -EngineBuild build\engine -VisionExe build\vision\bin\strata-vision.exe -ShellExe shell\target\release\strata-server.exe -Out dist
-
-# 7. 运行（包目录名带 VERSION）
-.\dist\strata-win7-<version>-x64\strata-server.exe --model-dir D:\models\Qwen4-35B-A3B --port 8080
-
-# 8. 浏览器
-#    对话页：http://127.0.0.1:8080/
-#    监控页：http://127.0.0.1:8080/monitor
+# 5. 打包
+.\tools\package.ps1 -EngineBuild build\engine `
+  -VisionExe build\vision\bin\strata-vision.exe `
+  -ShellExe shell\target\x86_64-win7-windows-msvc\release\strata-server.exe `
+  -Out dist
 ```
 
-## 已验证
+详细步骤与已知坑见 [`docs/BUILD.md`](docs/BUILD.md)。
 
-- 上游 `v0.2.29` / engine `0.1.77` 在 CUDA 11.4.2 + MSVC 14.29 + C++17 + sm_86 下配置、编译、链接成功；默认 `flash_next` 几何和 Qwen4 目标 `q4_lite` 几何都已构建成功。
-- `strata-device --list-devices` 报告 RTX 3060 / sm_86 / 12 GiB。
-- `strata.exe` 仅依赖 `cudart64_110.dll`、`cublas64_11.dll`、`KERNEL32.dll`、`ADVAPI32.dll`。
-- CUDA DLL 仅依赖 `KERNEL32.dll`。
-- DFlash2 已修复 nvcc 11.4 `cicc` 崩溃并随主程序编译。
-- GDN `movmatrix` 已用 warp shuffle 回退。
-- Rust `x86_64-win7-windows-msvc` + `-Z build-std` hello world 构建成功；链接 VC-LTL5 + YY-Thunks 后仅依赖 `KERNEL32.dll`、`ntdll.dll`、`msvcrt.dll`，YY.Depends.Analyzer 报告为空。
+## 配置
 
-## 尚未验证
+项目根目录的 [`strata.toml`](strata.toml) 是默认配置，服务器启动时自动读取（`--config` 指定其他文件，`--no-config` 关闭）。路径类引擎参数相对于配置文件所在目录解析，因此整个目录可以整体搬移。
 
-- Win7 真机启动与推理。
-- 引擎的 `SetThreadSelectedCpuSets` / `GetSystemCpuSetInformation` / `GetThreadSelectedCpuSets` Win7 回退（Analyzer 已确认前两个为 Win10 API）。
-- YY.Depends.Analyzer 零缺失。
-- 真实 Qwen4 模型端到端。
+```toml
+[model]
+name = "qwen4-35b-a3b"
+dir = "."
+tokenizer_gguf = "trunk40.gguf"
+
+[engine]
+pack = "pack-trunk40"
+native = "trunk40.gguf"
+native_dense_gguf = "trunk40.gguf"
+ple_gguf = "shard2.gguf"
+expert_profile = "expert-profile.bin"
+expert_cache = "auto"
+prefill = 4096
+max_context = 32768
+kv = "int8"
+spec = 2            # native IQ pack 必需
+
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[vision]
+enabled = true
+exe = "strata-vision.exe"
+mmproj = "mmproj-BF16.gguf"
+```
+
+优先级：命令行 > 环境变量 > `strata.toml` > 引擎默认值。所有参数与透传方式见 [`docs/ENGINE_PARAMS.md`](docs/ENGINE_PARAMS.md)。
+
+## 模型
+
+0.1.0 支持 Qwen4-35B-A3B 的 GGUF 量化（Unsloth UD 系列、ISTA-DASLab GSQ-RCO），需要先做一次离线转换：
+
+```bash
+python terminal/tools/qwen4_split_gguf.py --gguf shard1.gguf --out trunk40.gguf
+python terminal/tools/iq_pack.py --gguf trunk40.gguf --out pack-trunk40 --compat-bf16
+python terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256 --out expert-profile.bin
+```
+
+量化选择、显存估算与 A4000 16 GB 的建议见 [`docs/QWEN4_SUPPORT.md`](docs/QWEN4_SUPPORT.md)。`.strata` 官方格式与 `strata-q4-lite` 引擎在 0.2.0 分支计划中。
+
+## 仓库结构
+
+```text
+patches/          上游补丁系列（series 为顺序）
+shell/            Rust workspace：server / engine / tokenizer / chat
+web/              对话页与监控页（改编自上游 MIT 网页）
+tools/            构建、打包、审计、补丁检查脚本
+docs/             架构、API、构建、补丁、Win7、CI、参数、模型文档
+strata.toml       默认配置
+UPSTREAM.lock     上游 repo / tag / commit 锁定
+```
 
 ## 文档
 
-| 文档 | 内容 |
-|---|---|
-| [docs/PLAN-0.1.0.md](docs/PLAN-0.1.0.md) | 0.1.0 实施方案（GGUF/视觉/服务器/网页/参数/多文件） |
-| [docs/SERVER_PARITY.md](docs/SERVER_PARITY.md) | 与上游 Strata Server 的完整对照、遗漏功能、模块设计 |
-| [docs/WEBUI.md](docs/WEBUI.md) | 对话页/监控页设计（ChatGPT 风格、Win7 浏览器兼容） |
-| [docs/API.md](docs/API.md) | OpenAI API、监控端点、引擎行协议（权威契约） |
-| [docs/ENGINE_PARAMS.md](docs/ENGINE_PARAMS.md) | 引擎 175 个参数的暴露方式与分类 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 完整架构书 |
-| [docs/BUILD.md](docs/BUILD.md) | 构建步骤与已知坑 |
-| [docs/PATCHING.md](docs/PATCHING.md) | 补丁规则、rebase、上游适配 |
-| [docs/WIN7.md](docs/WIN7.md) | Win7 兼容性设计 |
-| [docs/CI.md](docs/CI.md) | CI、周更、熔断、release 保留 |
-| [docs/QWEN4_SUPPORT.md](docs/QWEN4_SUPPORT.md) | Qwen4-35B-A3B 的格式、量化与引擎路径 |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | 架构决策记录 |
-| [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) | 实验记录与证据 |
+- [架构](docs/ARCHITECTURE.md)
+- [API 契约](docs/API.md)
+- [构建](docs/BUILD.md)
+- [补丁与上游更新](docs/PATCHING.md)
+- [Windows 7 兼容](docs/WIN7.md)
+- [CI 与发布](docs/CI.md)
+- [引擎参数](docs/ENGINE_PARAMS.md)
+- [Qwen4 支持](docs/QWEN4_SUPPORT.md)
+- [验证记录](docs/EXPERIMENTS.md)
 
-## 设计要点
+## 许可证与致谢
 
-- **多文件交付**：`strata-server.exe` + `strata-engine.exe` + `strata-vision.exe` + `web/` + CUDA DLL；引擎/视觉以子进程运行，补丁面最小。
-- **0.1.0 做 GGUF + 视觉 + OpenAI 服务 + 网页**；`.strata` 官方格式在 0.2.0。
-- **OpenAI 兼容范围**：Chat Completions（流式/工具/思考/图片/stop/usage）+ legacy completions + models/health/props/slots/status/metrics/load/unload。
-- **引擎参数全量暴露**：约 50 个类型化参数 + `--engine-arg`/`[engine]`/`[engine.env]` 全量透传；175 个 flag 不丢失。
-- **不 fork 上游**：上游作为固定 commit 的 submodule；补丁系列可单独 review/rebuild。
-- **补丁带版本保护**：`CUDART_VERSION`、`STRATA_WIN7_*`，不破坏 CUDA 12/13 构建。
-- **周更只检查不自动 rebase**：上游变化立即失败并熔断，等待人工更新；恢复后重新启用。
-- **最多 4 个 release**：发布后自动清理更旧版本。
-- **DFlash2 是 opt-in**：已编译；默认 MTP，DFlash2 需要额外显存和 pack。
-- **网页离线**：无 CDN、无 Node 运行时；Win7 Chrome 109 / Firefox 115 ESR 可用。
+本项目以 **GPL-3.0-only** 发布。它链接并打包了以下第三方组件：
 
-## 许可证
+- [Strata](https://github.com/Niko1221/Strata)（MIT）：推理引擎与网页基线。
+- [VC-LTL5](https://github.com/Chuyu-Team/VC-LTL5)、[YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks)（MIT）：Windows 7 CRT 与 API 回退。
+- [KaTeX](https://katex.org/)（MIT）、Outfit 字体（SIL OFL 1.1）：网页离线资源。
+- NVIDIA CUDA 11.4 运行时 DLL：按 CUDA Toolkit EULA 随应用再分发。
 
-本项目 MIT。上游 Strata 为 MIT；VC-LTL5、YY-Thunks 为 MIT；CUDA runtime DLL 按 NVIDIA CUDA Toolkit EULA 再分发。详见 `LICENSE` 与 `NOTICE`。
-
-## 评审
-
-请先阅读 `docs/ARCHITECTURE.md` 第 15.4 节的评审检查表。批准后再进入 M2（Win7 CPU Sets 回退与审计）。
+完整声明见 [`NOTICE`](NOTICE)。

@@ -154,7 +154,7 @@ cmake --build build\vision --target strata-vision -j 8
 | `cicc died 0xC0000005` | nvcc 11.4 对静态局部 lambda 的 bug | 已由 `df2_attn_tc_env_ok` 改写处理；新崩溃需按 `docs/PATCHING.md` 定位 |
 | Rust 找不到 MSVC 链接器 | 未在 VS 环境里运行 cargo | 先 `vcvars64.bat`，再 cargo |
 | `api-ms-win-crt-*.dll missing` | 链接了动态 UCRT | 使用 VC-LTL5 / `-Z build-std`；检查 target |
-| Win7 加载失败，缺 CPU Sets API | `SetThreadSelectedCpuSets` 等 Win10 API | 应用 `compat/win7_cpu_affinity` 补丁（M2） |
+| Win7 加载失败，缺 CPU Sets API | `SetThreadSelectedCpuSets` 等 Win10 API | 已由 `patches/0005-win7-cpu-sets.patch` 回退 |
 
 ## 9. 发布包
 

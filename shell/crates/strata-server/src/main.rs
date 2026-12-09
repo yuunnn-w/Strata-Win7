@@ -167,7 +167,7 @@ async fn main() -> anyhow::Result<()> {
                 .filter(|p| p.exists())
         });
 
-    let mut engine_argv = file_cfg.as_ref().map(|c| c.engine.argv()).unwrap_or_default();
+    let mut engine_argv = file_cfg.as_ref().map(|c| c.engine_argv()).unwrap_or_default();
     engine_argv.extend(args.engine_args.iter().cloned());
 
     let mut engine_env: BTreeMap<String, String> = file_cfg
