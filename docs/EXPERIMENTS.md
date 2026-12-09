@@ -174,6 +174,10 @@ Qwen4 的 DFlash2 **不是不可用**；它需要单独的 draft pack，且服�
   `?lang=en` 与 `/monitor.html`（需要 Playwright，在 CI 的 ubuntu runner 上执行）。
 - 翻译：从代码与 HTML 中提取的全部 `tr()`/`data-i18n` 键在 `locales/zh.json` 中都有条目（555 键），
   脚本按同一规则重新扫描后仅剩注释里的示例键，不属于界面文本。
+- 视觉回归：四档 profile 之前 `[engine] vision = false` + `[vision] enabled = false`，图片请求返回
+  `this engine was started without --vision`。修正为 `vision = true`（不带参数的引擎 flag）并在
+  `[vision]` 里给出 `strata-vision.exe`/`mmproj-BF16.gguf`。12 GB 实测 `/health.images = true`，
+  监控页截图被正确描述（prompt 308 token，含图片占位），页面的能力标记出现“图片”。
 - 构建：Rust workspace（含 Win7 目标 `x86_64-win7-windows-msvc`）零警告；`cargo test --workspace --locked`
   全绿；`win7_audit.py` 对新的 `strata-server.exe` 仍为 0 findings。
 - 交付目录：0.2.1 的 `strata-server.exe` + 同步后的 `web/`、`profiles/`，`SHA256SUMS`（95 个文件，

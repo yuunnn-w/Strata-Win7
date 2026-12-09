@@ -39,6 +39,16 @@
 - 公式默认渲染（KaTeX 离线，`$…$`、`$$…$$`、`\(…\)`、`\[…\]`），可在“聊天设置”里关掉。
 - 规则由 `tools/mdcheck.mjs` 覆盖 21 个用例（含流式写到一半的代码块）。
 
+## 视觉输入回归修复
+
+四档 `profiles/strata-*.toml` 与交付包根目录的 `strata.toml` 此前把视觉关掉了：
+`[engine] vision = false` 让引擎不带 `--vision` 启动，`[vision] enabled = false` 又让
+`strata-vision` 不启动，图片请求会得到 `this engine was started without --vision`。
+现在两者都开启：`[engine] vision = true`（该 flag 不带参数，mmproj 属于 `[vision]`），
+`[vision]` 指向 `strata-vision.exe` 与 `mmproj-BF16.gguf`，CPU 编码、8 线程、
+`max_tokens = 300`、`allow_remote = false`。12 GB 实测：`/health` 报 `images: true`，
+一张监控页截图能被正确描述；页面在能力标记里显示“图片”。
+
 ## 其它
 
 - 静态资源（页面、CSS、JS、翻译目录）改为 `Cache-Control: no-cache` 并带上版本迁移，

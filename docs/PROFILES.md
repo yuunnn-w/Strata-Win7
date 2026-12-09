@@ -6,7 +6,8 @@
 - `ple_io = "direct"`：PLE 表始终从 SSD 读，不占 RAM/VRAM；
 - `expert_cache = "auto"`、`prefill = "auto"`：按空闲显存自动定缓存/块大小；
 - 256K 上下文；6/8 GB 先用 256K 验证，过慢再降 `max_context`；
-- 视觉默认关闭（`[vision] enabled = false`），需要时再开。
+- 视觉默认开启：`[engine] vision = true`（引擎的 `--vision` 是不带参数的 flag，允许 `GENI`/图片占位）
+  加 `[vision]` 指向 `strata-vision.exe` + `mmproj-BF16.gguf`（CPU 编码，不占显存，8 线程）。不需要时把两处关掉。
 
 | 项 | 6 GB 生产 | 8 GB Win7 测试 | 12 GB 本机 | 16 GB 生产 |
 |---|---|---|---|---|

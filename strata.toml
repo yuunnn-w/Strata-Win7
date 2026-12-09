@@ -79,7 +79,7 @@ spec = 2
 enabled = true
 exe = "strata-vision.exe"
 mmproj = "mmproj-BF16.gguf"
-model = "qwen4-35b-a3b-trunk40.gguf"
+# model 只是兼容占位：strata-vision 不需要文本模型
 gpu = false
 max_tokens = 300
 threads = 8

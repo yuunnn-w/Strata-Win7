@@ -38,7 +38,15 @@ prompt_cache = 6
 prompt_cache_every = 16384
 prompt_cache_tail = true
 prompt_cache_spread = true
-vision = false
+vision = true
 
 [vision]
-enabled = false
+# 图片输入：CPU 版 strata-vision 编码 mmproj，不占显存（0.1.0 起交付的能力）。
+enabled = true
+exe = "../strata-vision.exe"
+mmproj = "../mmproj-BF16.gguf"
+gpu = false
+threads = 8
+max_tokens = 300
+# 远程 http(s) 图片默认关闭（避免 SSRF）
+allow_remote = false
