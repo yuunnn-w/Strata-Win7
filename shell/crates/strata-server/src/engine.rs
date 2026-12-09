@@ -4,8 +4,9 @@
 //! lifecycle.  A crash-loop (three failures inside ten minutes) stops the automatic restarts and
 //! reports the engine as failed, so a broken model cannot spin the CPU forever.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -77,6 +78,11 @@ pub struct EngineSupervisor {
     state: AtomicU8,
     restarts: std::sync::Mutex<Vec<Instant>>,
     version: std::sync::Mutex<Option<String>>,
+    /// The engine's `INFO` facts (expert slots, context, spec window), copied when it starts so
+    /// `/metrics` never waits behind a request holding the engine.
+    info: std::sync::Mutex<BTreeMap<String, String>>,
+    /// Counts engine starts: a record from an earlier process has no KV cache in this one.
+    generation: AtomicU64,
     /// `/load` and the first request must not race each other into two spawns.
     spawn: Arc<Mutex<()>>,
     parallel: u32,
@@ -94,6 +100,8 @@ impl EngineSupervisor {
             state: AtomicU8::new(EngineState::Unloaded.as_u8()),
             restarts: std::sync::Mutex::new(Vec::new()),
             version: std::sync::Mutex::new(None),
+            info: std::sync::Mutex::new(BTreeMap::new()),
+            generation: AtomicU64::new(0),
             spawn: Arc::new(Mutex::new(())),
             parallel: parallel.max(1),
         })
@@ -141,6 +149,8 @@ impl EngineSupervisor {
                 if let Some(v) = client.info().get("engine") {
                     *self.version.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
                 }
+                *self.info.lock().unwrap_or_else(|e| e.into_inner()) = client.info().clone();
+                self.generation.fetch_add(1, Ordering::Relaxed);
                 self.state.store(EngineState::Ready.as_u8(), Ordering::Relaxed);
                 guard.last_error = None;
                 guard.client = Some(client);
@@ -192,6 +202,8 @@ impl EngineSupervisor {
                 }
             },
         };
+        *self.info.lock().unwrap_or_else(|e| e.into_inner()) = client.info().clone();
+        self.generation.fetch_add(1, Ordering::Relaxed);
         let hub = BatchHub::from_client(client, self.parallel);
         *self.version.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub.version.clone());
         guard.last_error = None;
@@ -219,6 +231,7 @@ impl EngineSupervisor {
         let mut guard = self.inner.lock().await;
         guard.client = None;
         guard.batch = None;
+        self.info.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.note_failure(&mut guard, error);
     }
 
@@ -231,6 +244,7 @@ impl EngineSupervisor {
         if let Some(client) = guard.client.take() {
             client.shutdown().await;
         }
+        self.info.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.state.store(EngineState::Unloaded.as_u8(), Ordering::Relaxed);
     }
 
@@ -247,6 +261,16 @@ impl EngineSupervisor {
     /// The engine's `INFO engine=<version>`, once it has started.
     pub fn version(&self) -> Option<String> {
         self.version.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The `INFO` facts of the running engine (a copy; never blocks a request).
+    pub fn info(&self) -> BTreeMap<String, String> {
+        self.info.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// How many times the engine has started; the page uses it to drop a stale idle context gauge.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
     }
 
     pub fn exe(&self) -> &PathBuf {

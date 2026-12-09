@@ -317,6 +317,7 @@ impl EngineClient {
     pub async fn next_event(&mut self) -> Option<EngineEvent> {
         let ev = self.events.recv().await;
         match &ev {
+            Some(EngineEvent::Info(kv)) => self.info.extend(kv.clone()),
             Some(EngineEvent::Done(_)) | Some(EngineEvent::Err(_)) | Some(EngineEvent::BadModel(_)) => {
                 self.request_active = false
             }

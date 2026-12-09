@@ -307,6 +307,24 @@ pub struct EngineHealth {
     pub queue_depth: u32,
     pub version: Option<String>,
     pub last_error: Option<String>,
+    /// Counts engine starts; the page drops a stale context gauge when it changes.
+    #[serde(rename = "gen")]
+    pub generation: u64,
+    /// The engine's `INFO` facts the Monitor draws (expert slots, spec window, free VRAM).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expert_slots: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub experts: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expert_cache_mib: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vram_free_mib: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtp_max: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lookup: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]

@@ -53,14 +53,31 @@ pub fn router(state: Arc<AppState>) -> Router {
             let root = tower_http::services::ServeDir::new(&web)
                 .append_index_html_on_directories(true)
                 .fallback(tower_http::services::ServeFile::new(index));
-            app = app
+            // no-cache on the page's own files: the browser revalidates with the ETag tower-http
+            // sends, so a new build's CSS/JS/translations are used at once instead of a stale copy.
+            let statics = axum::Router::new()
                 .nest_service("/web", tower_http::services::ServeDir::new(&web))
-                .fallback_service(root);
+                .fallback_service(root)
+                .layer(axum::middleware::from_fn(no_store_cache));
+            app = app.merge(statics);
         }
     }
     let guard_state = Arc::clone(&state);
     app.with_state(state)
         .layer(axum::middleware::from_fn_with_state(guard_state, host_guard))
+}
+
+/// Force the browser to ask whether a page file changed before using its copy.
+async fn no_store_cache(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-cache"),
+    );
+    response
 }
 
 /// DNS-rebinding protection: when `[server] allowed_hosts` is set, every request must carry one
@@ -119,9 +136,14 @@ fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
     }
 }
 
+fn info_u64(info: &std::collections::BTreeMap<String, String>, key: &str) -> Option<u64> {
+    info.get(key).and_then(|v| v.parse().ok())
+}
+
 fn engine_health(state: &AppState) -> EngineHealth {
     let st = state.engine.state();
     let info_version = state.engine.version();
+    let info = state.engine.info();
     EngineHealth {
         mode: match state.settings.engine_kind {
             crate::engine::EngineKind::Q4Lite => "strata",
@@ -138,6 +160,14 @@ fn engine_health(state: &AppState) -> EngineHealth {
         queue_depth: (state.settings.max_queue - state.queue.available_permits()) as u32,
         version: info_version,
         last_error: None,
+        generation: state.engine.generation(),
+        expert_slots: info_u64(&info, "expert_slots"),
+        experts: info_u64(&info, "experts"),
+        expert_cache_mib: info_u64(&info, "expert_cache_mib"),
+        vram_free_mib: info_u64(&info, "vram_free_mib"),
+        spec: info_u64(&info, "spec"),
+        mtp_max: info_u64(&info, "mtp_max"),
+        lookup: info_u64(&info, "lookup"),
     }
 }
 
@@ -305,26 +335,97 @@ async fn metrics_body(state: &AppState) -> serde_json::Value {
             })
         })
         .collect();
+    let info = state.engine.info();
+    let busy = active > 0;
+    let generated = state.metrics.active_tokens.load(Ordering::Relaxed);
+    let prompt = state.metrics.active_prompt.load(Ordering::Relaxed);
+    let prompt_read = state.metrics.active_read.load(Ordering::Relaxed);
+    let reused = state.metrics.active_reused.load(Ordering::Relaxed);
+    let prefill_rate = state.metrics.prefill_tok_s();
+    let generating = busy && loaded && generated > 0;
+    let reading = busy && loaded && !generating;
+    // The page knows these four states; "starting" is a request waiting for the engine to load.
+    let live_state = if busy && !loaded {
+        "starting"
+    } else if generating {
+        "generating"
+    } else if reading {
+        "reading"
+    } else if loaded {
+        "idle"
+    } else {
+        "unloaded"
+    };
+    let live = json!({
+        "state": live_state,
+        "queued": (state.settings.max_queue - state.queue.available_permits()) as u64,
+        "phase": if !busy { "idle" } else if !loaded { "loading" } else if generating { "decode" } else { "prefill" },
+        "prompt_tokens": if busy { json!(prompt) } else { json!(null) },
+        "prompt_read": if reading { json!(prompt_read) } else { json!(null) },
+        "prompt_total": if reading { json!(prompt.max(prompt_read)) } else { json!(null) },
+        "reused": if busy { json!(reused) } else { json!(null) },
+        "generated": if busy { json!(generated) } else { json!(null) },
+        "max_tokens": if busy { json!(state.metrics.active_max.load(Ordering::Relaxed)) } else { json!(null) },
+        "tok_s": if generating { json!(live_tok_s(state)) } else { json!(null) },
+        "tok_s_mean": if generating { json!(live_tok_s(state)) } else { json!(null) },
+        "prefill_tok_s_mean": if busy { json!(prefill_rate) } else { json!(null) },
+        "elapsed_s": if busy { json!(live_elapsed_s(state)) } else { json!(null) },
+    });
+    state.hardware.record_speed(
+        if generating { Some(live_tok_s(state)) } else { None },
+        if busy && prefill_rate > 0.0 { Some(prefill_rate) } else { None },
+    );
+    let mut engine = json!({
+        "model": state.settings.model_name,
+        "max_context": state.settings.ctx,
+        "images": state.settings.vision_enabled && state.settings.mmproj.is_some(),
+        "version": crate::UPSTREAM_VERSION,
+        "state": if loaded { "loaded" } else { "unloaded" },
+        "kind": state.settings.engine_kind.as_str(),
+        "gen": state.engine.generation(),
+    });
+    for (key, value) in [
+        ("expert_slots", info_u64(&info, "expert_slots")),
+        ("experts", info_u64(&info, "experts")),
+        ("expert_cache_mib", info_u64(&info, "expert_cache_mib")),
+        ("vram_free_mib", info_u64(&info, "vram_free_mib")),
+        ("spec", info_u64(&info, "spec")),
+        ("mtp_max", info_u64(&info, "mtp_max")),
+        ("lookup", info_u64(&info, "lookup")),
+    ] {
+        if let Some(v) = value {
+            engine[key] = json!(v);
+        }
+    }
+    let cc_mib = info_u64(&info, "conversation_cache_mib").unwrap_or(0);
+    let cc_slots = info_u64(&info, "conversation_cache_slots").unwrap_or(0);
+    let requests_reused = log.iter().filter(|r| r.cached_tokens > 0).count() as u64;
+    let last = log.front();
+    let conversation_cache = json!({
+        "enabled": cc_mib > 0 && cc_slots > 0,
+        "slots": cc_slots,
+        "budget_mib": cc_mib,
+        "parked": 0,
+        "bytes": 0,
+        "requests": m.requests_total,
+        "requests_reused": requests_reused,
+        "reused_tokens": m.cached_tokens,
+        "prompt_tokens": m.prompt_tokens,
+        "last_prompt": last.map(|r| r.prompt_tokens),
+        "last_reused": last.map(|r| r.cached_tokens),
+        "last_event": null,
+        "last_at": last.map(|r| r.started),
+        "last_tokens": last.map(|r| r.prompt_tokens),
+        "parks": 0,
+        "restores": 0,
+        "evictions": 0,
+    });
     json!({
         "time": now_unix(),
-        "engine": {
-            "model": state.settings.model_name,
-            "max_context": state.settings.ctx,
-            "images": state.settings.vision_enabled && state.settings.mmproj.is_some(),
-            "version": crate::UPSTREAM_VERSION,
-            "state": if loaded { "loaded" } else { "unloaded" },
-            "kind": state.settings.engine_kind.as_str(),
-        },
-        "live": {
-            "state": if active > 0 && !loaded { "starting" } else if active > 0 { "generating" } else if loaded { "idle" } else { "unloaded" },
-            "queued": (state.settings.max_queue - state.queue.available_permits()) as u64,
-            "phase": if active == 0 { "idle" } else if !loaded { "loading" } else if state.metrics.active_tokens.load(Ordering::Relaxed) == 0 { "prefill" } else { "decode" },
-            "generated": state.metrics.active_tokens.load(Ordering::Relaxed),
-            "max_tokens": state.metrics.active_max.load(Ordering::Relaxed),
-            "tok_s": live_tok_s(state),
-            "elapsed_s": live_elapsed_s(state),
-        },
+        "engine": engine,
+        "live": live,
         "requests": requests,
+        "requests_kept": log.len(),
         "totals": {
             "since": state.since_epoch(),
             "requests": m.requests_total,
@@ -337,7 +438,7 @@ async fn metrics_body(state: &AppState) -> serde_json::Value {
         "hardware": state.hardware.latest(),
         "hardware_static": state.hardware.static_info(),
         "history": state.hardware.history_json(),
-        "conversation_cache": {"enabled": false},
+        "conversation_cache": conversation_cache,
         "metrics": m,
     })
 }

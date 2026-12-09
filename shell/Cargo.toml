@@ -8,10 +8,10 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "GPL-3.0-only"
-repository = "https://github.com/your-org/Strata-Win7"
+repository = "https://github.com/yuunnn-w/Strata-Win7"
 
 [workspace.dependencies]
 anyhow = "1"

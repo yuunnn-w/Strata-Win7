@@ -130,6 +130,7 @@ fn spawn_single_generation(
             }
         };
         let prompt_text = settings.prompt_text.clone();
+        let prompt_tokens_est = ids.len() as u64;
         let mut keys = settings.sampling.engine_keys();
         for path in &settings.image_paths {
             keys.push(("image".to_string(), pct_encode(&path.to_string_lossy())));
@@ -142,11 +143,10 @@ fn spawn_single_generation(
             prefill_only: false,
         };
         let started = Instant::now();
-        state.metrics.active_tokens.store(0, std::sync::atomic::Ordering::Relaxed);
-        state.metrics.active_max.store(settings.max_new as u64, std::sync::atomic::Ordering::Relaxed);
-        state.metrics.active_started_ms.store(
+        state.metrics.begin_active(
+            prompt_tokens_est,
+            settings.max_new as u64,
             (started_at(started) * 1000.0) as u64,
-            std::sync::atomic::Ordering::Relaxed,
         );
         let send_err = match guard.client.as_mut() {
             Some(c) => c.send(&request).await.err(),
@@ -241,9 +241,17 @@ fn spawn_single_generation(
                         if d.generated > 0 { d.generated } else { completion_tokens },
                         d.cached_tokens(),
                     );
+                    state.metrics.finish_active(d.prompt_tokens, d.cached_tokens());
                     finished = Some((finish, usage, d.prompt_ms, d.decode_ms));
                     break;
                 }
+                EngineEvent::PromptProgress {
+                    read,
+                    total,
+                    prefill_tok_s,
+                    ..
+                } => state.metrics.note_prompt_progress(read, total, prefill_tok_s),
+                EngineEvent::Resume(reused) => state.metrics.note_resume(reused),
                 EngineEvent::Err(message) => {
                     let _ = tx
                         .send(OutEvent::Error {
@@ -294,6 +302,7 @@ fn spawn_single_generation(
         }
 
         state.metrics.active_started_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+        state.metrics.clear_active();
         if let Some(path) = settings.embeddings.clone() {
             let _ = tokio::fs::remove_file(path).await;
         }

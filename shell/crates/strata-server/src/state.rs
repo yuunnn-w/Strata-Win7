@@ -130,6 +130,63 @@ pub struct Metrics {
     pub active_tokens: AtomicU64,
     pub active_max: AtomicU64,
     pub active_started_ms: AtomicU64,
+    /// Prompt tokens the running request is reading: the whole prompt, how much is read, and the
+    /// prefix the engine already had (`RESUME`).  The Monitor's context gauge and prefill rate use them.
+    pub active_prompt: AtomicU64,
+    pub active_read: AtomicU64,
+    pub active_reused: AtomicU64,
+    /// The engine's last prefill rate, as `f64::to_bits` (there is no `AtomicF64`).
+    pub active_prefill_bits: AtomicU64,
+}
+
+impl Metrics {
+    /// A request is about to be sent: its prompt size is known, nothing is read yet.
+    pub fn begin_active(&self, prompt: u64, max_new: u64, started_ms: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.active_prompt.store(prompt, Relaxed);
+        self.active_read.store(0, Relaxed);
+        self.active_reused.store(0, Relaxed);
+        self.active_prefill_bits.store(0f64.to_bits(), Relaxed);
+        self.active_tokens.store(0, Relaxed);
+        self.active_max.store(max_new, Relaxed);
+        self.active_started_ms.store(started_ms, Relaxed);
+    }
+
+    /// `PP <read> <total> [ms] [prefill_tok_s]`: the engine's prompt progress.
+    pub fn note_prompt_progress(&self, read: u64, total: u64, prefill_tok_s: Option<f64>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.active_read.store(read, Relaxed);
+        self.active_prompt.store(total, Relaxed);
+        if let Some(rate) = prefill_tok_s {
+            self.active_prefill_bits.store(rate.to_bits(), Relaxed);
+        }
+    }
+
+    /// `RESUME <n>`: the prefix the engine already held for this request.
+    pub fn note_resume(&self, reused: u64) {
+        self.active_reused
+            .store(reused, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// `DONE`: the engine's own prompt count and reused prefix, which beat the estimate.
+    pub fn finish_active(&self, prompt: u64, reused: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.active_prompt.store(prompt, Relaxed);
+        self.active_read.store(prompt, Relaxed);
+        self.active_reused.store(reused, Relaxed);
+    }
+
+    pub fn clear_active(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.active_prompt.store(0, Relaxed);
+        self.active_read.store(0, Relaxed);
+        self.active_reused.store(0, Relaxed);
+        self.active_prefill_bits.store(0f64.to_bits(), Relaxed);
+    }
+
+    pub fn prefill_tok_s(&self) -> f64 {
+        f64::from_bits(self.active_prefill_bits.load(std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

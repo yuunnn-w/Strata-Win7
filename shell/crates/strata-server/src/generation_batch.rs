@@ -93,6 +93,7 @@ pub(crate) fn spawn_batch_generation(
         for path in &settings.image_paths {
             keys.push(("image".to_string(), pct_encode(&path.to_string_lossy())));
         }
+        let prompt_tokens_est = ids.len() as u64;
         let request = GenerateRequest {
             max_new: settings.max_new,
             sampling: keys,
@@ -101,11 +102,10 @@ pub(crate) fn spawn_batch_generation(
             prefill_only: false,
         };
         let started = Instant::now();
-        state.metrics.active_tokens.store(0, std::sync::atomic::Ordering::Relaxed);
-        state.metrics.active_max.store(settings.max_new as u64, std::sync::atomic::Ordering::Relaxed);
-        state.metrics.active_started_ms.store(
+        state.metrics.begin_active(
+            prompt_tokens_est,
+            settings.max_new as u64,
             (started_at(started) * 1000.0) as u64,
-            std::sync::atomic::Ordering::Relaxed,
         );
 
         let admit_guard = hub.admit.lock().await;
@@ -154,7 +154,17 @@ pub(crate) fn spawn_batch_generation(
                         .await;
                     return;
                 }
-                Ok(Some(BatchEvent::Admission(d))) => admission = d,
+                Ok(Some(BatchEvent::Admission(d))) => {
+                    state.metrics.finish_active(d.prompt_tokens, d.cached_tokens());
+                    admission = d;
+                }
+                Ok(Some(BatchEvent::PromptProgress {
+                    read,
+                    total,
+                    tok_s,
+                    ..
+                })) => state.metrics.note_prompt_progress(read, total, tok_s),
+                Ok(Some(BatchEvent::Resume(reused))) => state.metrics.note_resume(reused),
                 Ok(Some(BatchEvent::Admit(ok))) => {
                     admitted = ok;
                     break;
@@ -226,6 +236,10 @@ pub(crate) fn spawn_batch_generation(
                     continue;
                 }
                 completion_tokens += 1;
+                state
+                    .metrics
+                    .active_tokens
+                    .store(completion_tokens, std::sync::atomic::Ordering::Relaxed);
                 let text = tokenizer.decode_incremental(&[id], &mut pending_utf8, false);
                 for item in splitter.push(&text) {
                     match &item {
@@ -324,6 +338,9 @@ pub(crate) fn spawn_batch_generation(
                     admission.cached_tokens(),
                 );
                 state.metrics.active_started_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+                state
+                    .metrics
+                    .finish_active(admission.prompt_tokens, admission.cached_tokens());
                 if let Some(path) = settings.embeddings.clone() {
                     let _ = tokio::fs::remove_file(path).await;
                 }
@@ -411,6 +428,7 @@ pub(crate) fn spawn_batch_generation(
             }
         }
         state.metrics.active_started_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+        state.metrics.clear_active();
         if let Some(path) = settings.embeddings.clone() {
             let _ = tokio::fs::remove_file(path).await;
         }
