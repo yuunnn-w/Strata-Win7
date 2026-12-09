@@ -47,8 +47,9 @@
 | `reasoning_effort` | `xhigh`/`high`/`low`/`off` | 默认 `high`；`off` 关闭思考 |
 | `enable_thinking` | bool | 与 `reasoning_effort` 冲突时返回 400 |
 | `preserve_thinking` | bool | 历史思考是否保留（默认 true） |
-| `logprobs`、`top_logprobs` | bool/int | 透传 `logprobs=K` |
+| `logprobs`、`top_logprobs` | bool/int | 0.1.0 不支持；请求会得到 400 `unsupported_parameter` |
 | `n` | int | 0.1.0 只支持 1 |
+| `response_format` | object | 只支持 `{"type":"text"}`；JSON 模式未实现，返回 400 |
 
 消息内容可以是字符串，也可以是分段数组：`{"type":"text"}`、`{"type":"image_url","image_url":{"url":...}}`。
 

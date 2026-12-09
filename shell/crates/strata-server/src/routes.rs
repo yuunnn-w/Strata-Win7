@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -41,6 +41,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/completions", post(completions));
 
+    // A 4 MB photo is ~5.4 MB as a base64 data URL; axum's 2 MB default would reject it.
+    let api = api.layer(DefaultBodyLimit::max(64 * 1024 * 1024));
     let mut app = api;
     if let Some(web) = state.web_dir() {
         if web.is_dir() {
@@ -55,7 +57,35 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .fallback_service(root);
         }
     }
+    let guard_state = Arc::clone(&state);
     app.with_state(state)
+        .layer(axum::middleware::from_fn_with_state(guard_state, host_guard))
+}
+
+/// DNS-rebinding protection: when `[server] allowed_hosts` is set, every request must carry one
+/// of those host names, whatever endpoint it asks for.
+async fn host_guard(
+    State(state): State<Arc<AppState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !state.settings.allowed_hosts.is_empty() {
+        let host = request
+            .headers()
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let hostname = host.split(':').next().unwrap_or("");
+        if !state.settings.allowed_hosts.iter().any(|h| h == hostname) {
+            return err(
+                StatusCode::FORBIDDEN,
+                "invalid_request_error",
+                "host not allowed",
+                Some("host_not_allowed"),
+            );
+        }
+    }
+    next.run(request).await
 }
 
 fn err(status: StatusCode, kind: &'static str, message: impl Into<String>, code: Option<&str>) -> Response {
@@ -605,6 +635,24 @@ async fn chat_completions(
     if let Some(n) = req.n {
         if n > 1 {
             return err(StatusCode::BAD_REQUEST, "invalid_request_error", "n > 1 is not supported; send one request per choice", Some("unsupported_parameter"));
+        }
+    }
+    if req.logprobs.unwrap_or(false) {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "logprobs are not supported by this server yet",
+            Some("unsupported_parameter"),
+        );
+    }
+    if let Some(format) = req.response_format.as_ref().and_then(|v| v.get("type")).and_then(|v| v.as_str()) {
+        if format != "text" {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                format!("response_format {format} is not supported by this server yet"),
+                Some("unsupported_parameter"),
+            );
         }
     }
     let Some(tokenizer) = state.tokenizer.clone() else {
