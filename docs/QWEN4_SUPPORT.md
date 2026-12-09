@@ -24,7 +24,7 @@ Qwen4-35B-A3B 是 `qwen4exp` 架构在 `q4_lite` 形状上的首个公开模型�
 | B. 原生包 | `strata-q4-lite`（独立 CMake 工程，`src/q4lite`） | `.strata` v1.1（Compact / Balanced / Ultra） | 面向 12/24/32 GiB 卡；无需 GGUF 转换 |
 
 > 注意：默认的 `strata` 构建是 `flash_next` 形状（Qwen3.8-Flash-Next），**不能**直接跑 Qwen4。  
-> 本项目此前的第一次验证构建是 `flash_next`；随后已用 `-DSTRATA_GEOMETRY=q4_lite` 重新构建成功（约 98.6 MB，`--help` 正常）。`tools/build-engine.ps1` 已默认 `q4_lite`。真实权重推理仍待验证。
+> 本项目此前的第一次验证构建是 `flash_next`；随后已用 `-DSTRATA_GEOMETRY=q4_lite` 重新构建成功（约 98.4 MB，`--help` 正常）。`tools/build-engine.ps1` 已默认 `q4_lite`。真实权重推理已在 RTX 3060 12 GB 上端到端验证（见 `docs/EXPERIMENTS.md`）。
 
 ---
 
@@ -34,15 +34,19 @@ Qwen4-35B-A3B 是 `qwen4exp` 架构在 `q4_lite` 形状上的首个公开模型�
 
 上游 README / 文档列出：
 
-| 提供方 | 文件 | 大小 | 说明 |
+| 提供方 | 文件 | 主干 + PLE（两片合计） | 说明 |
 |---|---|---:|---|
-| Unsloth | `UD-Q4_K_XL` | 22.64 GB 级别（Strata Balanced 同量级；原始 UD 文件以 HF 为准） | 推荐；质量/速度折中 |
-| Unsloth | `UD-IQ4_XS` | — | 更小 |
-| Unsloth | `UD-IQ3_XXS` | — | 更小 |
-| Unsloth | `UD-Q4_K_M` | — | `docs/QWEN4_35B.md` 的示例文件 |
-| ISTA-DASLab | `GSQ-RCO-IQ2_S` | 13.39 GB | 2.75 bpw；最小 |
-| ISTA-DASLab | `GSQ-RCO-IQ3_XXS` | 15.54 GB | 3.25 bpw |
-| ISTA-DASLab | `GSQ-RCO-IQ3_S` | 16.61 GB | 3.50 bpw；质量更好 |
+| Unsloth | `UD-Q4_K_XL` | 24.72 + 11.52 = 36.24 GB | 质量最高档；需较多 offload |
+| Unsloth | `UD-Q4_K_M` | 23.66 + 11.52 = 35.18 GB | `docs/QWEN4_35B.md` 的示例文件 |
+| Unsloth | `UD-IQ4_XS` | 20.52 + 11.52 = 32.04 GB | 4-bit 附近的折中 |
+| Unsloth | `UD-IQ3_XXS` | 17.21 + 11.52 = 28.74 GB | **本项目使用**；12 GB 可跑 |
+| ISTA-DASLab | `GSQ-RCO-IQ2_S` | 13.39 + PLE | 2.75 bpw；最小；PLE 另计 |
+| ISTA-DASLab | `GSQ-RCO-IQ3_XXS` | 15.54 + PLE | 3.25 bpw；PLE 另计 |
+| ISTA-DASLab | `GSQ-RCO-IQ3_S` | 16.61 + PLE | 3.50 bpw；质量更好；PLE 另计 |
+
+> Unsloth 的 UD 文件固定两片：`00001` 是主干，`00002` 是 PLE/engram 表。≤Q4_K 的 PLE 为 IQ4_NL
+> 11.52 GB，Q5 为 Q5_1 15.36 GB，Q6/Q8 为 Q8_0 21.76 GB；GSQ-RCO 的 PLE 也是单独文件，
+> 表中大小不含 PLE。`.strata` Balanced 的 22.64 GB 与 `UD-Q4_K_XL` 无关。
 
 > 具体每个文件的每层类型以 GGUF 头为准。上游 `terminal/tools/quant_formats.py` 可以只用 HTTP Range 读取 GGUF 头，列出每层类型，不需要下载全部权重。
 
@@ -192,12 +196,12 @@ strata-q4-lite.exe ^
 | 大小 | Compact 11.49 GB | UD-Q4_K_XL 通常更大 |
 | 12–16GB 适配 | 设计目标 | 需要 offload |
 | 可移植性 | 仅 Strata | llama.cpp 生态 |
-| 本项目状态 | **未移植 CUDA 11.4** | **已编译通过**（q4_lite 几何） |
+| 本项目状态 | **已用 CUDA 11.4 编译/启动；无 `.strata` 权重，未跑推理** | **已编译并端到端实测** |
 
 ### 3.4 对本项目的影响
 
-- 我们目前验证的是 `strata` 主目标的 **q4_lite 几何**构建（约 98.6 MB，`--help` 正常）；这是 GGUF 路径。
-- `strata-q4-lite` 是**另一个 C++20 CMake 工程**，尚未做 CUDA 11.4 移植；它需要单独的补丁/构建/CI/协议适配。
+- `strata` 主目标的 **q4_lite 几何**构建（约 98.4 MB）是 GGUF 路径，已端到端实测。
+- `strata-q4-lite` 是另一个 C++20 CMake 工程，已用 `patches/0006` 在 CUDA 11.4 下编译、启动，并接入 Rust 外壳的 `[engine] kind = "q4lite"`；因缺 `.strata` 权重，真实推理未验证。
 - 如果目标是 A4000 16GB 上“下载即用、显存最友好”的产品路径，Compact + `strata-q4-lite` 是最合适的；但这是一条独立工作流，不能和当前 GGUF 构建混为一谈。
 - 如果优先复用已验证的引擎，则走 GGUF 路径；16GB 上 IQ2_S/IQ3_XXS 仍需 offload。
 
@@ -218,11 +222,11 @@ strata-q4-lite.exe ^
 
 ## 5. 对本项目的建议
 
-1. **先把 `strata` 的 q4_lite 构建跑通**（已把 `-DSTRATA_GEOMETRY=q4_lite` 加入构建脚本）。这是 GGUF 路径的前提。
+1. **GGUF 路径已跑通**：`-DSTRATA_GEOMETRY=q4_lite` + 真实 IQ3_XXS 权重在 3060 上完成推理，见 `docs/EXPERIMENTS.md`。
 2. **模型选择**：
    - 12GB 3060 上优先 `GSQ-RCO-IQ2_S`（13.39 GB）或 `UD-IQ3_XXS`；配合 `--expert-cache auto`、`--kv int8`、`--prefill 4096`，部分专家放 RAM。
    - 如果显存/内存允许，`UD-Q4_K_XL` 质量更好，但文件更大、offload 更多。
-3. **`.strata` Compact 作为产品化目标**：需要另行移植 `strata-q4-lite` 到 CUDA 11.4；它的 C++20/独立 CMake 会带来新的补丁面，建议在 GGUF 路径验证后单独立项。
+3. **`.strata` Compact 作为 0.2.0 目标**：`strata-q4-lite` 的 CUDA 11.4 移植与编译已完成；剩余是真实权重加载、GEN/BGEN 协议与发布包双引擎。
 4. **MTP 优先**：Qwen4 默认 MTP；DFlash2 作为 opt-in，12GB 上注意显存预算。
 5. **不要承诺 3060 性能**：上游数据来自 V100/R9700/5090；3060 的 decode、首 token、显存占用需要实测后写进文档。
 
@@ -341,11 +345,12 @@ Qwen4 的 PLE/engram 表约 11.5 GB（IQ4_NL）或 21.76 GB（Q8_0），不能�
 
 | 方案 | 权重大小 | 16GB 适配 | 质量 | 备注 |
 |---|---:|---|---|---|
-| `.strata` Compact | 11.49 GB | 最好，留 ~4.5GB | 中 | 需要 `strata-q4-lite` 移植 |
-| GSQ-RCO-IQ2_S | 13.39 GB | 较好，留 ~2.6GB | 较低 | 需转换；PLE 外置 |
-| GSQ-RCO-IQ3_XXS | 15.54 GB | 很紧，需 offload | 中 | 需转换；A4000 可尝试 |
-| GSQ-RCO-IQ3_S | 16.61 GB | 超过 16GB，必须 offload | 中高 | 需转换；A4000 可尝试 |
-| UD-Q4_K_XL | 通常 >16.61 GB | 必须较多 offload | 最高 | 需转换；RAM/SSD 要够 |
+| `.strata` Compact | 11.49 GB（不含 PLE） | 最好，留 ~4.5GB | 中 | 0.2.0；q4-lite 已编译，缺权重 |
+| GSQ-RCO-IQ2_S | 13.39 GB + PLE | 较好，留 ~2.6GB | 较低 | 需转换；PLE 外置 |
+| GSQ-RCO-IQ3_XXS | 15.54 GB + PLE | 很紧，需 offload | 中 | 需转换；A4000 可尝试 |
+| GSQ-RCO-IQ3_S | 16.61 GB + PLE | 超过 16GB，必须 offload | 中高 | 需转换；A4000 可尝试 |
+| UD-IQ3_XXS（本项目） | 28.74 GB（16.73 + 11.52） | 较好，可加大 expert cache | 中 | 已实测；3060 12GB 可跑 |
+| UD-Q4_K_XL | 36.24 GB（24.72 + 11.52） | 必须较多 offload | 最高 | 需转换；RAM/SSD 要够 |
 
 ### 8.3 推荐
 
