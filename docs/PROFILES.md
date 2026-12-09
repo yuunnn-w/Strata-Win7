@@ -14,7 +14,7 @@
 | `max_context` | 262144 | 262144 | 262144 | 262144 |
 | `kv_resident` | 16384 | 32768 | 32768 | 32768 |
 | `parallel` | 1 | 1 | 1（实测最优） | 2 |
-| DFlash2 | 关 | 关 | **开** | **开** |
+| DFlash2 | 关 | 关 | **开（spec 8 / conf 0.35）** | **开（spec 8 / conf 0.35）** |
 | 会话缓存 | 2048 MiB / 4 槽 | 4096 / 8 | 4096 / 8 | 8192 / 16 |
 | 会话 spill | 8 GiB | 16 GiB | 32 GiB | 32 GiB |
 | prompt cache | 4 | 6 | 6 | 6 |
@@ -41,7 +41,7 @@
 | `conversation_cache_*` | 多 Agent 轮流时的会话复用 | RAM 紧就减 `mib`/`slots` |
 | `conversation_spill_*` | 长会话落 SSD | 必须给 `conversation_spill_dir` |
 | `parallel` | 同时解码槽 | 12 GB 用 1；16 GB 用 2；6/8 GB 用 1 |
-| `draft = "dflash2"` | 投机解码 | 12/16 GB 开；需要 pack + `draft_vocab.bin` |
+| `draft = "dflash2"` | 投机解码 | 12/16 GB 开，`spec=8`、`draft_conf=0.35`；需要 pack + `draft_vocab.bin` |
 | `vram_reserve_mib` | 驱动/桌面保留 | 700（6 GB 可 512），保持 ≥300 MiB 空闲 |
 
 ## 并行协议

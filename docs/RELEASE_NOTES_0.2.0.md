@@ -11,7 +11,8 @@ Windows 7 SP1 x64 / CUDA 11.4.2 / sm_86 上的 Qwen4-35B-A3B 推理交付版。
   16 GB 生产配置用 2 槽 + DFlash2；6/8 GB 用 1 槽。
 - **Qwen4 DFlash2**：`RadixArk/Qwen4-35B-A3B-Dflash2` 打包为 222.7 MB 的
   `qwen4-35b-a3b-dflash2.q4_0-selq4.pack`，配 `draft_vocab.bin`；
-  `--draft-tap block-input --spec 6 --draft-conf 0.35`。
+  `--draft-tap block-input --spec 8 --draft-conf 0.35`（12/16 GB 档；`spec=8` 在说明/代码 prompt 的稳态
+  略优于 6，`draft_conf=0.35` 比 0.5 更适合代码）。
 - **长上下文 Agent 配置**：256K 上下文、`kv=int8`、`kv-resident=32768`（KV 流式），
   `ple_io=direct`（PLE 始终从 SSD 读），会话缓存 + SSD spill + prompt cache。
 - **版本升级**：项目与服务器版本 0.2.0；Rust workspace 零警告。
@@ -23,6 +24,7 @@ Windows 7 SP1 x64 / CUDA 11.4.2 / sm_86 上的 Qwen4-35B-A3B 推理交付版。
 | 12 GB 配置冷启动 | 约 16–18 s（含 256K KV/专家规划） |
 | 12 GB 单请求 | 64-token 中文回答约 0.5–1.6 s（DFlash2） |
 | DFlash2 单请求 | 52.0 → **68.4 tok/s**（同一 128-token 回答） |
+| DFlash2 参数扫描 | `spec=8/conf=0.35` 稳态 104–114（说明）/155–160（代码）tok/s；已写入 12/16 档 |
 | 12 GB 两并发 | 1 槽 0.51/1.56 s；2 槽 2.44/2.77 s；**12 GB 选 1 槽** |
 | 2 槽批处理 | 已在 12 GB 上验证 `--batch 2` + DFlash2，输出正确；专家缓存 3,700 槽 |
 | 显存 | 12 GB 配置约 10.55/12 GiB，893 MiB 空闲 |

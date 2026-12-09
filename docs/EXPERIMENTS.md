@@ -147,6 +147,19 @@ Qwen4 的 DFlash2 **不是不可用**；它需要单独的 draft pack，且服�
 - DFlash2 用约 0.9 GiB 显存换 +31% 解码；12 GB 上仍净赚，但 expert cache 少约 4.6%。
 - 引擎日志提示：在 12 GB NVIDIA 卡上 MTP drafter 在多数测量中更快（code prompt、窗口 6 约 +3%）；
   Qwen4 的 MTP 运行时尚未支持，所以 DFlash2 是当前唯一可用的投机解码路径。
+- 参数扫描（12 GB，1 槽，DFlash2，256K，`draft_tap=block-input`；每组先预热，再取稳态 3–5 次）：
+
+  | spec / draft_conf | 说明型 prompt 稳态 | 代码型 prompt 稳态 |
+  |---|---|---:|---:|
+  | 4 / 0.35 | 96–103 tok/s | — |
+  | 6 / 0.35（上游默认） | 99–108 | 148–152 |
+  | 8 / 0.35 | **104–114** | **155–160** |
+  | 8 / 0.50 | 108–112 | 142–144 |
+  | 6 / 0.20 / 0.50 | 89–107 / 96–110 | — |
+
+  `spec=8` 在两类 prompt 上略优于 6，`draft_conf=0.35` 比 0.50 更适合代码；12/16 GB 配置用
+  **`spec=8, draft_conf=0.35`**。spec8 比 spec6 多约 86 MiB 验证缓冲（12 GB 上仍余约 807 MiB）。
+  首次请求仍受 cold prompt 影响，不计入稳态。
 - 6/8 GB 不建议默认开（expert cache 太小，可能得不偿失）；16 GB 建议作为可选优化并实测。
 - 多槽：引擎支持每槽 drafting；当前 Rust server 仍是串行，真正多槽要等服务器改造。
 
