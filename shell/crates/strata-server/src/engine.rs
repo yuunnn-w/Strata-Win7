@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use strata_engine::{EngineClient, EngineConfig, EngineError};
+use strata_engine::{BatchHub, EngineClient, EngineConfig, EngineError};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 /// Which engine binary serves the model.  `Strata` is the GGUF engine of 0.1.0; `Q4Lite` is the
@@ -67,6 +67,7 @@ impl EngineState {
 
 pub struct Inner {
     pub client: Option<EngineClient>,
+    pub batch: Option<Arc<BatchHub>>,
     pub last_error: Option<String>,
 }
 
@@ -78,20 +79,23 @@ pub struct EngineSupervisor {
     version: std::sync::Mutex<Option<String>>,
     /// `/load` and the first request must not race each other into two spawns.
     spawn: Arc<Mutex<()>>,
+    parallel: u32,
 }
 
 impl EngineSupervisor {
-    pub fn new(cfg: EngineConfig) -> Arc<Self> {
+    pub fn new(cfg: EngineConfig, parallel: u32) -> Arc<Self> {
         Arc::new(Self {
             cfg,
             inner: Arc::new(Mutex::new(Inner {
                 client: None,
+                batch: None,
                 last_error: None,
             })),
             state: AtomicU8::new(EngineState::Unloaded.as_u8()),
             restarts: std::sync::Mutex::new(Vec::new()),
             version: std::sync::Mutex::new(None),
             spawn: Arc::new(Mutex::new(())),
+            parallel: parallel.max(1),
         })
     }
 
@@ -110,6 +114,9 @@ impl EngineSupervisor {
 
     /// Take the engine for one request, starting it when needed.  The guard serializes requests.
     pub async fn acquire(self: &Arc<Self>) -> Result<OwnedMutexGuard<Inner>, EngineError> {
+        if self.parallel > 1 {
+            return Err(EngineError::Engine("this engine runs batch slots; use the batch path".into()));
+        }
         let guard = Arc::clone(&self.inner).lock_owned().await;
         if guard.client.is_some() {
             return Ok(guard);
@@ -146,6 +153,53 @@ impl EngineSupervisor {
         }
     }
 
+    /// Start (or reuse) the engine in `--parallel N` mode and return its slot hub.
+    pub async fn acquire_batch(self: &Arc<Self>) -> Result<Arc<BatchHub>, EngineError> {
+        if self.parallel <= 1 {
+            return Err(EngineError::Engine("parallel is 1; the single-request path is used".into()));
+        }
+        {
+            let inner = self.inner.lock().await;
+            if let Some(hub) = &inner.batch {
+                if hub.alive() {
+                    return Ok(Arc::clone(hub));
+                }
+            }
+        }
+        let _spawn = Arc::clone(&self.spawn).lock_owned().await;
+        let mut guard = self.inner.lock().await;
+        if let Some(hub) = &guard.batch {
+            if hub.alive() {
+                return Ok(Arc::clone(hub));
+            }
+        }
+        if self.state() == EngineState::Failed {
+            return Err(EngineError::Engine(
+                guard
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "the engine is in a crash loop; fix it and call /load".into()),
+            ));
+        }
+        self.state.store(EngineState::Loading.as_u8(), Ordering::Relaxed);
+        let client = match guard.client.take() {
+            Some(client) => client,
+            None => match EngineClient::spawn(&self.cfg).await {
+                Ok(client) => client,
+                Err(e) => {
+                    self.note_failure(&mut guard, &e);
+                    return Err(e);
+                }
+            },
+        };
+        let hub = BatchHub::from_client(client, self.parallel);
+        *self.version.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub.version.clone());
+        guard.last_error = None;
+        guard.batch = Some(Arc::clone(&hub));
+        self.state.store(EngineState::Ready.as_u8(), Ordering::Relaxed);
+        Ok(hub)
+    }
+
     fn note_failure(&self, guard: &mut Inner, error: &EngineError) {
         guard.last_error = Some(error.to_string());
         let now = Instant::now();
@@ -164,12 +218,16 @@ impl EngineSupervisor {
     pub async fn note_dead(&self, error: &EngineError) {
         let mut guard = self.inner.lock().await;
         guard.client = None;
+        guard.batch = None;
         self.note_failure(&mut guard, error);
     }
 
     /// `/unload`: quit the engine and free its VRAM.
     pub async fn unload(&self) {
         let mut guard = self.inner.lock().await;
+        if let Some(hub) = guard.batch.take() {
+            hub.shutdown().await;
+        }
         if let Some(client) = guard.client.take() {
             client.shutdown().await;
         }
@@ -178,7 +236,11 @@ impl EngineSupervisor {
 
     /// `/load`: start the engine now and wait for `READY`.
     pub async fn load(self: &Arc<Self>) -> Result<(), EngineError> {
-        let _guard = self.acquire().await?;
+        if self.parallel > 1 {
+            let _hub = self.acquire_batch().await?;
+        } else {
+            let _guard = self.acquire().await?;
+        }
         Ok(())
     }
 

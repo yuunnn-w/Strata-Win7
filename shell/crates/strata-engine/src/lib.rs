@@ -6,8 +6,10 @@
 //!
 //! The parser is deliberately tolerant: a new upstream line type is logged and ignored, not fatal.
 
+pub mod batch;
 pub mod client;
 pub mod protocol;
 
+pub use batch::{BatchDone, BatchEvent, BatchHub, SlotGuard};
 pub use client::{EngineClient, EngineConfig, EngineError, GenerateRequest, StopHandle};
 pub use protocol::{parse_line, DoneInfo, EngineEvent, LogprobInfo};

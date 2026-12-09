@@ -95,7 +95,7 @@ fn state_with_mock(dir: &std::path::Path, output: &str) -> (Arc<AppState>, Vec<u
     ];
     cfg.serve_flag = false;
     cfg.startup_timeout = Duration::from_secs(20);
-    let engine = EngineSupervisor::new(cfg);
+    let engine = EngineSupervisor::new(cfg, 1);
     let state = Arc::new(AppState::new(settings(), Some(Arc::new(tokenizer)), engine));
     (state, ids)
 }
@@ -192,7 +192,7 @@ async fn health_and_models_are_available() {
     std::fs::create_dir_all(&dir).unwrap();
     let tokenizer = tokenizer_path().map(|p| Arc::new(Tokenizer::from_gguf(p).unwrap()));
     let cfg = strata_engine::EngineConfig::new("strata-engine-does-not-exist.exe");
-    let state = Arc::new(AppState::new(settings(), tokenizer, EngineSupervisor::new(cfg)));
+    let state = Arc::new(AppState::new(settings(), tokenizer, EngineSupervisor::new(cfg, 1)));
     let app = strata_server::routes::router(state);
     let response = app
         .clone()
@@ -360,7 +360,7 @@ for line in sys.stdin:
     let mut cfg = strata_engine::EngineConfig::new("python");
     cfg.args = vec![recorder.to_string_lossy().to_string()];
     cfg.serve_flag = false;
-    let supervisor = EngineSupervisor::new(cfg);
+    let supervisor = EngineSupervisor::new(cfg, 1);
     let mut settings = settings();
     settings.vision_enabled = true;
     settings.vision_exe = Some(PathBuf::from(python_exe()));
@@ -431,7 +431,7 @@ sys.exit(0)
     cfg.args = vec![script.to_string_lossy().to_string()];
     cfg.serve_flag = false;
     cfg.startup_timeout = Duration::from_secs(10);
-    let supervisor = EngineSupervisor::new(cfg);
+    let supervisor = EngineSupervisor::new(cfg, 1);
     let state = Arc::new(AppState::new(settings(), Some(Arc::new(tokenizer)), supervisor));
     let app = strata_server::routes::router(state);
     let body = json!({"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "off"});

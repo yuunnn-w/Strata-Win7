@@ -170,6 +170,12 @@ async fn main() -> anyhow::Result<()> {
 
     let mut engine_argv = file_cfg.as_ref().map(|c| c.engine_argv()).unwrap_or_default();
     engine_argv.extend(args.engine_args.iter().cloned());
+    // The engine's batch flag is `--batch N` (alias `--slots N`); `--parallel` is this server's name.
+    for arg in &mut engine_argv {
+        if arg == "--parallel" {
+            *arg = "--batch".into();
+        }
+    }
 
     let mut engine_env: BTreeMap<String, String> = file_cfg
         .as_ref()
@@ -194,11 +200,18 @@ async fn main() -> anyhow::Result<()> {
     let parallel = args
         .parallel
         .or_else(|| {
-            config::arg_value(&engine_argv, "--parallel")
-                .or_else(|| config::arg_value(&engine_argv, "--batch"))
+            config::arg_value(&engine_argv, "--batch")
+                .or_else(|| config::arg_value(&engine_argv, "--slots"))
                 .and_then(|v| v.parse().ok())
         })
         .unwrap_or(1);
+    if parallel > 1
+        && config::arg_value(&engine_argv, "--batch").is_none()
+        && config::arg_value(&engine_argv, "--slots").is_none()
+    {
+        engine_argv.push("--batch".into());
+        engine_argv.push(parallel.to_string());
+    }
 
     let mut api_keys: Vec<String> = file_cfg
         .as_ref()
@@ -269,7 +282,7 @@ async fn main() -> anyhow::Result<()> {
             .and_then(|p| p.parent().map(|d| d.join("logs").join("engine.log"))),
         serve_flag: !args.engine_no_serve,
     };
-    let supervisor = engine::EngineSupervisor::new(engine_cfg);
+    let supervisor = engine::EngineSupervisor::new(engine_cfg, parallel);
 
     let settings = Settings {
         engine_kind,

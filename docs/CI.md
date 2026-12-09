@@ -142,7 +142,7 @@ jobs:
 
 - `UPSTREAM.lock.product_version`：上游产品版本（例如 `0.2.29`）。
 - `UPSTREAM.lock.engine_version`：引擎版本（例如 `0.1.77`）。
-- 本项目 `VERSION`：补丁/外壳版本（例如 `0.1.0`）。
+- 本项目 `VERSION`：补丁/外壳版本（例如 `0.2.0`）。
 - Release tag：`v<product_version>-win7.<build>`，例如 `v0.2.29-win7.1`。
 - Release title：`Strata 0.2.29 (Win7 / CUDA 11.4 / sm_86) build 1`。
 

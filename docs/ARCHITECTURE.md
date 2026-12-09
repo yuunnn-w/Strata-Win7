@@ -45,7 +45,7 @@ messages + 参数
 - **数据段不识别特殊 token**。用户在消息里输入 `<|im_end|>` 只会得到普通文本；这是 Qwen4 参考编码器的语义，由 golden 测试锁定。
 - **`GEN` 的 token id 用逗号分隔**，`DONE` 是位置参数（不是 `key=value`）。
 - **停止词由服务器匹配**：引擎没有 stop 参数；匹配到后发送 `STOP` 并排空到 `DONE`。
-- **请求串行**：0.1.0 单请求；`--parallel` 只透传给引擎，不使用批处理协议。
+- **多槽并行**：`parallel = 1` 走 `GEN/T/DONE`；`parallel > 1` 走引擎 `--batch N` 的 `BGEN/BT/BDONE`。提示词逐个准入，槽内解码并行，`BSTOP` 按槽停止。
 
 ## 3. Rust workspace
 

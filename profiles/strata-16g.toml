@@ -1,0 +1,50 @@
+# Strata-Win7 0.2.0 profile: 16GB VRAM production
+# 权重/配置相对本文件目录解析；交付包内是 profiles/ 子目录，所以用 ../。
+[server]
+host = "127.0.0.1"
+port = 8080
+request_log = 100
+max_queue = 64
+queue_timeout_s = 600
+
+[model]
+name = "qwen4-35b-a3b-gsq-iq3s-16g"
+dir = ".."
+tokenizer_gguf = "../trunk40.gguf"
+
+[engine]
+pack = "../pack-trunk40"
+native = "../trunk40.gguf"
+native_dense_gguf = "../trunk40.gguf"
+ple_gguf = "../ple-Q8_0.gguf"
+ple_io = "direct"
+expert_profile = "../expert-profile.bin"
+expert_cache = "auto"
+prefill = "auto"
+max_context = 262144
+kv = "int8"
+kv_resident = 32768
+spec = 6
+parallel = 2
+vram_reserve_mib = 700
+conversation_cache_mib = 8192
+conversation_cache_slots = 16
+conversation_cache_min_tokens = 2048
+conversation_cache_rewind_keep = 4096
+conversation_cache_park_gain = 256
+conversation_spill_mib = 32768
+conversation_spill_dir = "../sessions"
+conversation_spill_persist = true
+prompt_cache = 6
+prompt_cache_every = 16384
+prompt_cache_tail = true
+prompt_cache_spread = true
+vision = false
+draft = "dflash2"
+draft_model = "../qwen4-35b-a3b-dflash2.q4_0-selq4.pack"
+draft_tap = "block-input"
+mtp_draft_vocab = "../draft_vocab.bin"
+draft_conf = 0.35
+
+[vision]
+enabled = false

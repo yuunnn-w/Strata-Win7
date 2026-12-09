@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "strata-chat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "strata-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror",
  "tokio",
@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "strata-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "strata-tokenizer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fancy-regex",
  "serde_json",

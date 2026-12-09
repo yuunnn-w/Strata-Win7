@@ -54,8 +54,24 @@ pub fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Start one generation.  `ids` are the encoded prompt.
+/// Start one generation: the batch path when `parallel > 1`, the serial path otherwise.
 pub fn spawn_generation(
+    state: Arc<AppState>,
+    ids: Vec<u32>,
+    settings: GenSettings,
+    request_id: String,
+    endpoint: &'static str,
+    stream: bool,
+) -> mpsc::Receiver<OutEvent> {
+    if state.settings.parallel > 1 {
+        crate::generation_batch::spawn_batch_generation(state, ids, settings, request_id, endpoint, stream)
+    } else {
+        spawn_single_generation(state, ids, settings, request_id, endpoint, stream)
+    }
+}
+
+/// Start one generation on the serial engine path.  `ids` are the encoded prompt.
+fn spawn_single_generation(
     state: Arc<AppState>,
     ids: Vec<u32>,
     settings: GenSettings,
@@ -331,7 +347,7 @@ pub fn spawn_generation(
 }
 
 /// The q4lite protocol writes picture paths with `%20`/`%25`; the engine decodes any `%XX`.
-fn pct_encode(path: &str) -> String {
+pub(crate) fn pct_encode(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for c in path.chars() {
         match c {
@@ -343,7 +359,7 @@ fn pct_encode(path: &str) -> String {
     out
 }
 
-fn truncate_log(text: &str) -> String {
+pub(crate) fn truncate_log(text: &str) -> String {
     const MAX: usize = 256 * 1024;
     if text.len() <= MAX {
         return text.to_string();
@@ -355,13 +371,13 @@ fn truncate_log(text: &str) -> String {
     format!("{}…", &text[..end])
 }
 
-fn started_at(instant: Instant) -> f64 {
+pub(crate) fn started_at(instant: Instant) -> f64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     now - instant.elapsed().as_secs_f64()
 }
 
 
-async fn emit(tx: &mpsc::Sender<OutEvent>, stop: &mut StopMatcher, item: StreamItem) -> bool {
+pub(crate) async fn emit(tx: &mpsc::Sender<OutEvent>, stop: &mut StopMatcher, item: StreamItem) -> bool {
     match item {
         StreamItem::Reasoning(text) => tx.send(OutEvent::Reasoning(text)).await.is_ok(),
         StreamItem::Content(text) => {

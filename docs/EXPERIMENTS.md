@@ -108,6 +108,21 @@
 关键 token 的误差更低；mean KL 0.0868 略高于 UD-IQ3_XXS 的 0.0777，但配对差异不显著。
 交付包已切换到该权重（`trunk40.gguf` 16.13 GB + `pack-trunk40/` 1.88 GB + `ple-Q8_0.gguf` 21.76 GB）。
 
+## 0.2.0 多槽并行（RTX 3060 12 GB 实测）
+
+引擎用 `--batch N`；Rust 服务器按槽发 `BGEN`、收 `BT`/`BDONE`，提示词逐个准入、槽内解码并行。
+12 GB 上对比了 1 槽和 2 槽（都带 DFlash2、256K、`kv int8 --kv-resident 32768`）：
+
+| 配置 | 两条并发请求的完成时间 | expert cache | VRAM 空闲 |
+|---|---|---|---:|---:|
+| `parallel = 1` + DFlash2 | 0.51 s / 1.56 s（串行） | 5,029 槽（49.1%） | 893 MiB |
+| `parallel = 2` + DFlash2 | 2.44 s / 2.77 s（并行） | 3,700 槽（36.1%） | 871 MiB |
+
+12 GB 上 **1 槽 + DFlash2 更快**：并行两个槽各分走约 0.77 GiB 会话 VRAM，专家缓存从 49% 掉到
+36%，抵消了并行的吞吐收益。因此 12 GB 配置用 `parallel = 1`，2 槽批处理路径仍保留并已实测可用。
+16 GB 有约多 4 GiB 专家缓存，配置用 `parallel = 2`，但**没有 16 GB 实机，需在 A4000 上复测**。
+6/8 GB 配置保持 1 槽。
+
 ## DFlash2（Qwen4，RTX 3060 12 GB 实测）
 
 Qwen4 的 DFlash2 **不是不可用**；它需要单独的 draft pack，且服务端配置此前有一个路径解析 bug。

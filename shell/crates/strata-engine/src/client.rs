@@ -113,6 +113,38 @@ impl GenerateRequest {
     }
 }
 
+impl GenerateRequest {
+    /// The `BGEN` / `BGENI` line for a `--batch` slot (same keys and ids as `GEN`).
+    pub fn to_bgen_line(&self, slot: u32) -> String {
+        let mut line = String::with_capacity(40 + self.ids.len() * 5);
+        if self.embeddings.is_some() {
+            line.push_str(&format!("BGENI {slot} {}", self.max_new));
+        } else {
+            line.push_str(&format!("BGEN {slot} {}", self.max_new));
+        }
+        for (k, v) in &self.sampling {
+            line.push(' ');
+            line.push_str(k);
+            line.push('=');
+            line.push_str(v);
+        }
+        if let Some(path) = &self.embeddings {
+            line.push(' ');
+            line.push_str(&path.to_string_lossy());
+        }
+        line.push(' ');
+        let mut first = true;
+        for id in &self.ids {
+            if !first {
+                line.push(',');
+            }
+            first = false;
+            line.push_str(&id.to_string());
+        }
+        line
+    }
+}
+
 /// Writes `STOP` / `QUIT` to the engine while a request streams.
 #[derive(Clone)]
 pub struct StopHandle {
@@ -440,6 +472,18 @@ mod tests {
             prefill_only: false,
         };
         assert_eq!(req.to_line(), "GEN 256 temperature=0.7 top_p=0.8 1,2,3");
+    }
+
+    #[test]
+    fn bgen_line_has_the_slot() {
+        let req = GenerateRequest {
+            max_new: 64,
+            sampling: vec![("temperature".into(), "0".into())],
+            ids: vec![1, 2, 3],
+            embeddings: None,
+            prefill_only: false,
+        };
+        assert_eq!(req.to_bgen_line(2), "BGEN 2 64 temperature=0 1,2,3");
     }
 
     #[test]

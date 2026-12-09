@@ -9,6 +9,9 @@
 ## 特性
 
 - **OpenAI 兼容 API**：`/v1/chat/completions`（流式/非流式、工具调用、思考内容、停止词、usage）、`/v1/completions`、`/v1/models`。
+- **多槽并行**：`parallel = N` 时用引擎的 `--batch N` 与 `BGEN/BT/BDONE`，提示词逐个准入、解码并行；`parallel = 1` 保持单请求路径。
+- **长上下文 Agent**：256K 上下文、`kv=int8`、`kv_resident=32768`（KV 在 RAM/VRAM 流式）、PLE 始终从 SSD 读（`ple_io="direct"`）。
+- **四档显存配置**：6 / 8 / 12 / 16 GB 的 `profiles/strata-*.toml`，12 GB 与 16 GB 默认带 DFlash2 草稿。
 - **视觉输入**：`image_url` 的 data URL 或本地路径，由 `strata-vision` 编码后交给引擎；也支持 q4-lite 引擎自带的 `image=` 路径。
 - **对话页与监控页**：离线可用、无 CDN、无 Node 运行时；适配 Win7 的 Chrome 109 / Firefox 115 ESR。
 - **引擎参数全量可达**：类型化参数 + `[engine]` 表 + `--engine-arg` 透传，覆盖上游全部 flag。
@@ -28,12 +31,8 @@
 ## 快速开始（发布包）
 
 1. 解压发布包到任意目录（路径不要有中文也可以，但建议短路径）。
-2. 把模型文件放进同一目录，或修改 `strata.toml` 指向它们。
-3. 双击或在命令行运行：
-
-   ```bat
-   strata-server.exe
-   ```
+2. 把模型文件放进同一目录（`MODEL.txt` 列出需要的文件和来源）；发布包本身不含权重。
+3. 双击 `start.bat`（默认 16 GB 配置），或按显存选 `start-6g.bat` / `start-8g.bat` / `start-12g.bat` / `start-16g.bat`。
 
 4. 打开 <http://127.0.0.1:8080/>（对话）与 <http://127.0.0.1:8080/monitor.html>（监控）。
 5. OpenAI 客户端把 base URL 指向 `http://127.0.0.1:8080/v1`；默认不需要 API key，绑定非回环地址时必须设置。
@@ -100,7 +99,7 @@ mmproj = "mmproj-BF16.gguf"
 
 ## 模型
 
-0.1.0 支持 Qwen4-35B-A3B 的 GGUF 量化（Unsloth UD 系列、ISTA-DASLab GSQ-RCO），需要先做一次离线转换。
+0.2.0 支持 Qwen4-35B-A3B 的 GGUF 量化（Unsloth UD 系列、ISTA-DASLab GSQ-RCO），需要先做一次离线转换。
 交付包选用 **GSQ-RCO IQ3_S + PLE-Q8_0**：
 
 ```bash
@@ -111,7 +110,7 @@ python terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256 --ou
 
 PLE 表使用 `Qwen4-35B-A3B-PLE-Q8_0.gguf`（21.76 GB）。
 
-量化选择、显存估算与 A4000 16 GB 的建议见 [`docs/QWEN4_SUPPORT.md`](docs/QWEN4_SUPPORT.md)。`.strata` 官方格式与 `strata-q4-lite` 引擎在 0.2.0 分支计划中。
+量化选择、显存估算与 A4000 16 GB 的建议见 [`docs/QWEN4_SUPPORT.md`](docs/QWEN4_SUPPORT.md)，四档配置见 [`docs/PROFILES.md`](docs/PROFILES.md)。`.strata` 官方格式不在 0.2.0 交付范围内。
 
 ## 仓库结构
 

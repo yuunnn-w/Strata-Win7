@@ -194,6 +194,7 @@ const ENGINE_PATH_KEYS: &[&str] = &[
     "mtp",
     "mtp_draft_vocab",
     "draft_model",
+    "conversation_spill_dir",
     "adapter",
     "lora",
     "control_vector",

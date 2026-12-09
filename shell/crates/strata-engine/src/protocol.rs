@@ -109,6 +109,21 @@ pub enum EngineEvent {
     Token(u32),
     /// The logprob line that follows a token (present only when the request asked for logprobs).
     Logprob(LogprobInfo),
+    /// `--batch` slot token (`BT <slot> <id>`).
+    BatchToken { slot: u32, id: u32 },
+    /// The admission of a `BGEN` continues in its slot (`BADM <slot> 1`) or ended (`0`).
+    BatchAdmit { slot: u32, ok: bool },
+    /// A batch slot finished (`BDONE <slot> <generated> <finish> <ms>`).
+    BatchDone {
+        slot: u32,
+        generated: u64,
+        finish: String,
+        ms: f64,
+        drafts_accepted: Option<u64>,
+        drafts_offered: Option<u64>,
+    },
+    /// A prompt read gave way (`YIELDED <slot> <tokens>`).
+    BatchYield { slot: u32, tokens: u64 },
     /// Prompt progress: tokens read of the total, and the timing of this chunk.
     PromptProgress {
         read: u64,
@@ -237,6 +252,52 @@ pub fn parse_line(line: &str) -> EngineEvent {
             raw: line.to_string(),
         };
     }
+    if let Some(rest) = line.strip_prefix("BT ") {
+        let mut f = rest.split_whitespace();
+        if let (Some(slot), Some(id)) = (f.next().and_then(parse_u64), f.next().and_then(parse_u64)) {
+            if slot <= u32::MAX as u64 && id <= u32::MAX as u64 {
+                return EngineEvent::BatchToken { slot: slot as u32, id: id as u32 };
+            }
+        }
+        return EngineEvent::Unknown(line.to_string());
+    }
+    if let Some(rest) = line.strip_prefix("BDONE ") {
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        if f.len() >= 4 {
+            if let (Some(slot), Some(generated), Some(ms)) = (
+                parse_u64(f[0]),
+                parse_u64(f[1]),
+                parse_f64(f[3]),
+            ) {
+                let mut accepted = None;
+                let mut offered = None;
+                for tok in f.iter().skip(4) {
+                    if let Some(v) = tok.strip_prefix("drafts=") {
+                        if let Some((a, o)) = v.split_once('/') {
+                            accepted = parse_u64(a);
+                            offered = parse_u64(o);
+                        }
+                    }
+                }
+                return EngineEvent::BatchDone {
+                    slot: slot as u32,
+                    generated,
+                    finish: f[2].to_string(),
+                    ms,
+                    drafts_accepted: accepted,
+                    drafts_offered: offered,
+                };
+            }
+        }
+        return EngineEvent::Unknown(line.to_string());
+    }
+    if let Some(rest) = line.strip_prefix("YIELDED ") {
+        let mut f = rest.split_whitespace();
+        if let (Some(slot), Some(tokens)) = (f.next().and_then(parse_u64), f.next().and_then(parse_u64)) {
+            return EngineEvent::BatchYield { slot: slot as u32, tokens };
+        }
+        return EngineEvent::Unknown(line.to_string());
+    }
     if let Some(rest) = line.strip_prefix("T ") {
         if let Ok(id) = rest.trim().parse::<u32>() {
             return EngineEvent::Token(id);
@@ -285,6 +346,17 @@ pub fn parse_line(line: &str) -> EngineEvent {
     }
     if let Some(rest) = line.strip_prefix("ERR") {
         return EngineEvent::Err(rest.trim().to_string());
+    }
+    if let Some(rest) = line.strip_prefix("BADM ") {
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        if f.len() == 2 {
+            if let (Some(slot), Some(ok)) = (parse_u64(f[0]), parse_u64(f[1])) {
+                if slot <= u32::MAX as u64 && (ok == 0 || ok == 1) {
+                    return EngineEvent::BatchAdmit { slot: slot as u32, ok: ok == 1 };
+                }
+            }
+        }
+        return EngineEvent::BadModel(rest.trim().to_string());
     }
     if let Some(rest) = line.strip_prefix("BADM") {
         return EngineEvent::BadModel(rest.trim().to_string());
@@ -362,6 +434,37 @@ mod tests {
         assert_eq!(d.reused, Some(2));
         assert_eq!(d.cached_tokens(), 2);
         assert_eq!(d.hits, None);
+    }
+
+    #[test]
+    fn batch_lines() {
+        assert_eq!(
+            parse_line("BT 3 42
+"),
+            EngineEvent::BatchToken { slot: 3, id: 42 }
+        );
+        let EngineEvent::BatchAdmit { slot, ok } = parse_line("BADM 2 1
+") else {
+            panic!("badm")
+        };
+        assert_eq!((slot, ok), (2, true));
+        let EngineEvent::BatchDone {
+            slot,
+            generated,
+            finish,
+            ms,
+            ..
+        } = parse_line("BDONE 1 64 stop 123.5 drafts=11/20
+")
+        else {
+            panic!("bdone")
+        };
+        assert_eq!((slot, generated, finish.as_str(), ms), (1, 64, "stop", 123.5));
+        let EngineEvent::BatchYield { slot, tokens } = parse_line("YIELDED 0 128
+") else {
+            panic!("yielded")
+        };
+        assert_eq!((slot, tokens), (0, 128));
     }
 
     #[test]
