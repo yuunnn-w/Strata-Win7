@@ -36,9 +36,17 @@
 - 使用方式：随应用再分发运行时 DLL；不包含开发工具、头文件或驱动。
 - 来源：https://developer.nvidia.com/cuda-toolkit
 
-## 模型权重
+## 模型权重（仅交付包）
 
-本项目不包含 Qwen4 或其他模型权重。用户需自行从模型发布方获取并遵守其许可证。
+源代码仓库不提交权重；`交付包/` 内附带以下权重，遵守 Apache 2.0：
+
+- **Qwen4-35B-A3B GSQ-RCO IQ3_S**：来自
+  https://www.modelscope.cn/models/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF
+  （`Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf`），经 `qwen4_split_gguf.py` 与 `iq_pack.py` 转为
+  `trunk40.gguf` + `pack-trunk40/`；基础模型 Qwen4-35B-A3B 为 Apache 2.0。
+- **Qwen4-35B-A3B PLE Q8_0**：来自 https://www.modelscope.cn/models/strata-engine/Qwen4-35B-A3B-Strata
+  （`Qwen4-35B-A3B-PLE-Q8_0.gguf`），Apache 2.0。
+- `expert-profile.bin` 由本项目工具从 40 层 x 256 专家生成，不含模型权重。
 
 ## Rust 依赖
 
