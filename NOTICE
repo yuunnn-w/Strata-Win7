@@ -13,7 +13,6 @@
 ## 前端第三方
 
 - KaTeX：MIT，离线渲染数学公式；许可证随 `web/vendor/katex/` 分发。
-- Prism：MIT，离线代码语法高亮；许可证随 `web/vendor/prism/` 分发。
 - Outfit 字体：SIL Open Font License 1.1，许可证见 `web/fonts/OFL.txt`。
 
 ## VC-LTL5
