@@ -407,3 +407,52 @@ for line in sys.stdin:
     assert!(line.contains(".sve"), "the embeddings file is named: {line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn engine_death_answers_and_health_stays_responsive() {
+    if tokenizer_path().is_none() {
+        eprintln!("SKIP: set STRATA_QWEN4_TOKENIZER");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("strata-http-dead-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("dies.py");
+    std::fs::write(
+        &script,
+        r#"import sys
+print("INFO version=dead", flush=True)
+print("READY 32768 stop", flush=True)
+sys.exit(0)
+"#,
+    )
+    .unwrap();
+    let tokenizer = Tokenizer::from_gguf(tokenizer_path().unwrap()).unwrap();
+    let mut cfg = strata_engine::EngineConfig::new("python");
+    cfg.args = vec![script.to_string_lossy().to_string()];
+    cfg.serve_flag = false;
+    cfg.startup_timeout = Duration::from_secs(10);
+    let supervisor = EngineSupervisor::new(cfg);
+    let state = Arc::new(AppState::new(settings(), Some(Arc::new(tokenizer)), supervisor));
+    let app = strata_server::routes::router(state);
+    let body = json!({"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "off"});
+    let chat = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    // The dead engine must produce a gateway error, not a hung request.
+    let response = tokio::time::timeout(Duration::from_secs(20), app.clone().oneshot(chat))
+        .await
+        .expect("the request hung on a dead engine")
+        .unwrap();
+    assert!(response.status().is_server_error(), "{}", response.status());
+    // Health must answer even though the engine is gone.
+    let health = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.oneshot(Request::get("/health").body(Body::empty()).unwrap()),
+    )
+    .await
+    .expect("health hung after the engine died")
+    .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+    let _ = std::fs::remove_dir_all(&dir);
+}

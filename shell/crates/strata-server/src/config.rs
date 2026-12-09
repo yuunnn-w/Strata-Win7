@@ -130,11 +130,13 @@ impl FileConfig {
     /// Resolve a config-relative path (absolute paths are kept).
     pub fn resolve(&self, p: impl AsRef<Path>) -> PathBuf {
         let p = p.as_ref();
-        if p.is_absolute() {
+        let path = if p.is_absolute() {
             p.to_path_buf()
         } else {
             self.base_dir.join(p)
-        }
+        };
+        // Forward slashes: readable in logs and safe in .cmd/.toml on every platform.
+        PathBuf::from(path.display().to_string().replace(std::path::MAIN_SEPARATOR, "/"))
     }
 
     pub fn model_dir(&self) -> Option<PathBuf> {

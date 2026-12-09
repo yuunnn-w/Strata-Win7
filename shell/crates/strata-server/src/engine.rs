@@ -99,8 +99,13 @@ impl EngineSupervisor {
         EngineState::from_u8(self.state.load(Ordering::Relaxed))
     }
 
+    /// The last error, without waiting for an in-flight request's lock (health must answer even
+    /// while a request holds the engine).
     pub async fn last_error(&self) -> Option<String> {
-        self.inner.lock().await.last_error.clone()
+        match self.inner.try_lock() {
+            Ok(inner) => inner.last_error.clone(),
+            Err(_) => None,
+        }
     }
 
     /// Take the engine for one request, starting it when needed.  The guard serializes requests.

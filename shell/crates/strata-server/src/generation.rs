@@ -133,18 +133,26 @@ pub fn spawn_generation(
             (started_at(started) * 1000.0) as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
-        if let Err(e) = client.send(&request).await {
+        let send_err = match guard.client.as_mut() {
+            Some(c) => c.send(&request).await.err(),
+            None => Some(strata_engine::EngineError::Died),
+        };
+        if let Some(e) = send_err {
+            let message = e.to_string();
+            // Release the engine lock before the supervisor takes it, or the two deadlock.
+            drop(guard);
             state.engine.note_dead(&e).await;
             let _ = tx
                 .send(OutEvent::Error {
                     status: StatusCode::BAD_GATEWAY,
                     kind: "engine_error",
-                    message: e.to_string(),
+                    message,
                     code: None,
                 })
                 .await;
             return;
         }
+        let client = guard.client.as_mut().expect("the engine was just used");
 
         let mut splitter = StreamSplitter::new(settings.thinking);
         let mut stop = StopMatcher::new(settings.stops.clone());
@@ -247,15 +255,27 @@ pub fn spawn_generation(
             }
         }
 
+        let mut engine_died = false;
         if disconnected || finished.is_none() {
             // The client went away (or the engine died mid-request): stop the decode, drain to DONE.
             client.cancel().await;
-            if finished.is_none() && !disconnected {
-                state.engine.note_dead(&strata_engine::EngineError::Died).await;
-            }
+            engine_died = finished.is_none() && !disconnected;
             if disconnected {
                 state.metrics.cancelled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
+        }
+        drop(guard);
+        if engine_died {
+            // Only after the guard is gone: note_dead takes the same supervisor lock.
+            state.engine.note_dead(&strata_engine::EngineError::Died).await;
+            let _ = tx
+                .send(OutEvent::Error {
+                    status: StatusCode::BAD_GATEWAY,
+                    kind: "engine_error",
+                    message: "the engine exited in the middle of the request; retry".into(),
+                    code: None,
+                })
+                .await;
         }
 
         state.metrics.active_started_ms.store(0, std::sync::atomic::Ordering::Relaxed);

@@ -396,6 +396,12 @@ fn spawn_stderr_pump(stderr: tokio::process::ChildStderr, log_path: Option<PathB
                 if let Some(parent) = path.parent() {
                     let _ = tokio::fs::create_dir_all(parent).await;
                 }
+                // Keep one previous run: an engine started many times must not grow one file forever.
+                if let Ok(meta) = tokio::fs::metadata(&path).await {
+                    if meta.len() > 16 << 20 {
+                        let _ = tokio::fs::rename(&path, path.with_extension("log.1")).await;
+                    }
+                }
                 tokio::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
