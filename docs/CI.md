@@ -11,8 +11,8 @@
 
 | 文件 | 触发 | 作用 |
 |---|---|---|
-| `.github/workflows/ci.yml` | push / PR / workflow_dispatch | 补丁检查、构建、测试、审计、打包 |
-| `.github/workflows/weekly.yml` | `schedule`（每周一 03:17 UTC） | 上游漂移检查、构建/审计/按需发布、熔断 |
+| `.github/workflows/ci.yml` | push / PR / workflow_dispatch | 补丁检查、构建、测试（含网页）、审计、打包 |
+| `.github/workflows/weekly.yml` | `schedule`（每周一 03:17 UTC） | 上游漂移检查、构建/审计/网页测试/按需发布、熔断 |
 | `.github/workflows/resume.yml` | push 到 `main` / workflow_dispatch | 验证新 lock + 补丁，成功后恢复周更 |
 | `.github/workflows/release.yml` | workflow_call | 创建 release、上传资产、保留最近 4 个 |
 
@@ -233,7 +233,7 @@ GitHub 托管 runner 没有 CUDA 11.4 + VS2019 组合；如需全托管，可安
 | Tokenizer | 上游 `qwen4/golden.json` 15 组逐 token | windows | 失败，不发布 |
 | API | OpenAI Python SDK：流式/非流式/tools/stop/取消；SSE 帧断言 | windows | 失败，不发布 |
 | 视觉 | `strata-vision --help`、`READY`、`ENC` 四象限图 | self-hosted cuda114 | 失败，不发布 |
-| 网页 | Playwright：对话/监控/中文/暗色/XSS；无 CDN 请求 | windows（Node 仅测试） | 失败，不发布 |
+| 网页 | `tools/mdcheck.mjs`（Markdown 块与内联规则、HTML 转义、流式半截代码块）；Playwright 冒烟：对话页默认中文与 `?lang=en`、`/monitor.html` 渲染、控制台无错误 | ubuntu（Node 仅测试） | 失败，不发布 |
 | Win7 | 真机启动、文本、视觉、`/`、`/monitor` | self-hosted win7（可选） | 警告/失败按阶段 |
 
 网页测试的 Node/Playwright 只是 CI 工具，不进入发布包，也不改变“运行时无 Node 依赖”。

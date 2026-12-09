@@ -197,16 +197,16 @@ jobs:
       - name: Build the server
         working-directory: shell
         run: cargo build --release --locked
+      - name: Check the page's Markdown renderer
+        run: node tools/mdcheck.mjs
       - name: Serve and drive the page
         run: |
-          cd shell
-          ./target/release/strata-server --no-config --allow-no-tokenizer --port 8099 \
-            --engine-does-not-exist-placeholder >/dev/null 2>&1 &
+          (cd shell && ./target/release/strata-server --no-config --allow-no-tokenizer --port 8099 \
+            --engine-does-not-exist-placeholder >/dev/null 2>&1 &)
           sleep 2
-          cd ../web
-          npm init -y >/dev/null
-          npm i playwright-core --silent
-          node ../tools/web_smoke.js http://127.0.0.1:8099/
+          npm i --no-save --silent playwright
+          npx playwright install --with-deps chromium
+          node tools/web_smoke.js http://127.0.0.1:8099/
 
   package:
     needs: [guard, build-engine, build-vision, build-shell-win7]

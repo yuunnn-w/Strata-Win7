@@ -121,8 +121,35 @@ jobs:
           path: shell/target/x86_64-win7-windows-msvc/release/strata-server.exe
           if-no-files-found: error
 
+  test-web:
+    needs: guard
+    if: needs.guard.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shell
+      - name: Build the server
+        working-directory: shell
+        run: cargo build --release --locked
+      - name: Check the page's Markdown renderer
+        run: node tools/mdcheck.mjs
+      - name: Serve and drive the page
+        run: |
+          (cd shell && ./target/release/strata-server --no-config --allow-no-tokenizer --port 8099 \
+            --engine-does-not-exist-placeholder >/dev/null 2>&1 &)
+          sleep 2
+          npm i --no-save --silent playwright
+          npx playwright install --with-deps chromium
+          node tools/web_smoke.js http://127.0.0.1:8099/
+
   publish:
-    needs: [guard, audit, build-vision, build-shell]
+    needs: [guard, audit, build-vision, build-shell, test-web]
     if: needs.guard.outputs.enabled == 'true'
     runs-on: [self-hosted, windows, cuda114]
     permissions:

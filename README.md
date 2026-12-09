@@ -13,7 +13,7 @@
 - **长上下文 Agent**：256K 上下文、`kv=int8`、`kv_resident=32768`（KV 在 RAM/VRAM 流式）、PLE 始终从 SSD 读（`ple_io="direct"`）。
 - **四档显存配置**：6 / 8 / 12 / 16 GB 的 `profiles/strata-*.toml`，12 GB 与 16 GB 默认带 DFlash2 草稿。
 - **视觉输入**：`image_url` 的 data URL 或本地路径，由 `strata-vision` 编码后交给引擎；也支持 q4-lite 引擎自带的 `image=` 路径。
-- **对话页与监控页**：离线可用、无 CDN、无 Node 运行时；适配 Win7 的 Chrome 109 / Firefox 115 ESR。
+- **对话页与监控页**：默认中文、离线可用、无 CDN、无 Node 运行时；适配 Win7 的 Chrome 109 / Firefox 115 ESR。
 - **引擎参数全量可达**：类型化参数 + `[engine]` 表 + `--engine-arg` 透传，覆盖上游全部 flag。
 - **可复现的补丁系列**：上游固定 commit + `patches/series`，逐个补丁可审查、可重放。
 - **周更 CI**：上游漂移立即失败并熔断，发布最多保留 4 个 release。
@@ -99,7 +99,7 @@ mmproj = "mmproj-BF16.gguf"
 
 ## 模型
 
-0.2.0 支持 Qwen4-35B-A3B 的 GGUF 量化（Unsloth UD 系列、ISTA-DASLab GSQ-RCO），需要先做一次离线转换。
+当前版本支持 Qwen4-35B-A3B 的 GGUF 量化（Unsloth UD 系列、ISTA-DASLab GSQ-RCO），需要先做一次离线转换。
 交付包选用 **GSQ-RCO IQ3_S + PLE-Q8_0**：
 
 ```bash
@@ -110,7 +110,22 @@ python terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256 --ou
 
 PLE 表使用 `Qwen4-35B-A3B-PLE-Q8_0.gguf`（21.76 GB）。
 
-量化选择、显存估算与 A4000 16 GB 的建议见 [`docs/QWEN4_SUPPORT.md`](docs/QWEN4_SUPPORT.md)，四档配置见 [`docs/PROFILES.md`](docs/PROFILES.md)。`.strata` 官方格式不在 0.2.0 交付范围内。
+量化选择、显存估算与 A4000 16 GB 的建议见 [`docs/QWEN4_SUPPORT.md`](docs/QWEN4_SUPPORT.md)，四档配置见 [`docs/PROFILES.md`](docs/PROFILES.md)。`.strata` 官方格式暂不在交付范围内。
+
+## 网页界面
+
+`strata-server.exe` 启动后打开 `http://127.0.0.1:8080/`：
+
+- **对话**：会话列表（置顶、改名、删除、搜索、导入/导出 Markdown）、编辑与重新生成、回到某条消息或从那里分支、
+  思考过程折叠与自动跟随、消息操作条（复制 / 重新生成 / 编辑 / 回到此处）、生成时的实时 token 与速度、
+  上下文占用指示、图片与文本文件附件（拖放或粘贴）。
+- **渲染**：标题层级、嵌套列表与任务列表、表格对齐、图片、删除线、自动链接、代码块语法高亮与预览，
+  公式用 KaTeX 离线渲染（可在“聊天设置”里关掉）。
+- **监控**：模型状态、解码/预填充速度、GPU 占用、显存、温度、功耗、PCIe 链路与流量、CPU 与内存、
+  上下文占用环形图、显存中的专家、请求日志与本次运行的合计。独立页面 `/monitor.html` 同样可用。
+- **快捷键**：`Ctrl/Cmd+K` 搜索会话、`Ctrl/Cmd+Shift+O` 新建会话、`Ctrl/Cmd+/` 打开聊天设置、`Esc` 停止或关闭。
+
+界面文字默认中文，可在“关于 → 设置 → 语言”里切换（英文等其他语言同样完整）。
 
 ## 仓库结构
 

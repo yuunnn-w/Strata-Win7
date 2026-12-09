@@ -1,4 +1,4 @@
-# Strata-Win7 0.2.0 profile: 8GB VRAM test (Win7 machine)
+# Strata-Win7 0.2.1 profile: 8GB VRAM test (Win7 machine)
 # 权重/配置相对本文件目录解析；交付包内是 profiles/ 子目录，所以用 ../。
 [server]
 host = "127.0.0.1"

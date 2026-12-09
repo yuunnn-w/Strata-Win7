@@ -161,7 +161,24 @@ Qwen4 的 DFlash2 **不是不可用**；它需要单独的 draft pack，且服�
   **`spec=8, draft_conf=0.35`**。spec8 比 spec6 多约 86 MiB 验证缓冲（12 GB 上仍余约 807 MiB）。
   首次请求仍受 cold prompt 影响，不计入稳态。
 - 6/8 GB 不建议默认开（expert cache 太小，可能得不偿失）；16 GB 建议作为可选优化并实测。
-- 多槽：引擎支持每槽 drafting；当前 Rust server 仍是串行，真正多槽要等服务器改造。
+- 多槽：引擎支持每槽 drafting；服务器已实现 `--batch N`/`BGEN` 路径，但 12 GB 上 2 槽实测更慢（见上）。
+
+## 0.2.1 监控与界面验证（RTX 3060 12 GB，交付目录）
+
+- 指标补全：`/metrics` 的 `live`（`prompt_read/prompt_total/reused/prefill_tok_s_mean`）、`engine`
+  （`expert_slots=5029`、`experts=10240`、`spec=8`、`gen`）、`hardware`（`ram_used/ram_total`、
+  `gpu_power_limit=170`、`gpu_pcie_rx_mb`）与 `history` 的速度/PCIe 数组全部实测有值。
+  6,029 token 的长 prompt 观察到 `state=reading`、`prompt_read` 递增、预填充 1.6k tok/s；
+  解码期间 PCIe 接收 0.7–4.3 GB/s，与专家缓存未命中的读取一致。
+- 页面：`tools/mdcheck.mjs` 21 个 Markdown/转义/流式用例通过；`tools/web_smoke.js` 检查默认中文、
+  `?lang=en` 与 `/monitor.html`（需要 Playwright，在 CI 的 ubuntu runner 上执行）。
+- 翻译：从代码与 HTML 中提取的全部 `tr()`/`data-i18n` 键在 `locales/zh.json` 中都有条目（555 键），
+  脚本按同一规则重新扫描后仅剩注释里的示例键，不属于界面文本。
+- 构建：Rust workspace（含 Win7 目标 `x86_64-win7-windows-msvc`）零警告；`cargo test --workspace --locked`
+  全绿；`win7_audit.py` 对新的 `strata-server.exe` 仍为 0 findings。
+- 交付目录：0.2.1 的 `strata-server.exe` + 同步后的 `web/`、`profiles/`，`SHA256SUMS`（95 个文件，
+  排除运行时 `logs/` 与会话缓存内容）全部校验通过；`/props` 报 `server_version=0.2.1`，
+  非流式与流式请求、思考内容、监控页与对话页在交付目录上实测可用。
 
 ## 已知限制
 
