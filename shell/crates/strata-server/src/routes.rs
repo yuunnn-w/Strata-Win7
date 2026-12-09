@@ -36,6 +36,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/mcp", get(mcp))
         .route("/load", post(load))
         .route("/unload", post(unload))
+        .route("/v1/vram", post(vram))
         .route("/v1/load", post(load))
         .route("/v1/unload", post(unload))
         .route("/v1/chat/completions", post(chat_completions))
@@ -513,6 +514,51 @@ async fn load(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
     match state.engine.load().await {
         Ok(()) => Json(json!({"status": "loaded", "context": state.settings.ctx})).into_response(),
         Err(e) => err(StatusCode::SERVICE_UNAVAILABLE, "engine_unavailable", e.to_string(), None),
+    }
+}
+
+#[derive(Debug, serde::Deserialize, Default)]
+struct VramRequest {
+    reserve_mib: Option<u32>,
+    device: Option<u32>,
+}
+
+/// `POST /v1/vram`: shrink or grow the engine's expert cache.  Only an engine started with
+/// `--vram-elastic` answers; otherwise the engine's own refusal is passed through as 400.
+async fn vram(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Option<Json<VramRequest>>) -> Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let acquire = tokio::time::timeout(
+        Duration::from_secs(30),
+        state.engine.acquire(),
+    )
+    .await;
+    let mut guard = match acquire {
+        Ok(Ok(g)) => g,
+        Ok(Err(e)) => return err(StatusCode::SERVICE_UNAVAILABLE, "engine_unavailable", e.to_string(), None),
+        Err(_) => return err(StatusCode::SERVICE_UNAVAILABLE, "engine_busy", "the engine is busy; retry later", Some("engine_busy")),
+    };
+    let Some(client) = guard.client.as_mut() else {
+        return err(StatusCode::SERVICE_UNAVAILABLE, "engine_unavailable", "the engine is not running", None);
+    };
+    match client.vram(req.reserve_mib, req.device).await {
+        Ok(fields) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in fields {
+                if k == "_line" {
+                    continue;
+                }
+                if let Ok(n) = v.parse::<i64>() {
+                    out.insert(k, json!(n));
+                } else {
+                    out.insert(k, json!(v));
+                }
+            }
+            Json(serde_json::Value::Object(out)).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_REQUEST, "invalid_request_error", e.to_string(), None),
     }
 }
 

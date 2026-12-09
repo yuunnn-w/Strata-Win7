@@ -19,6 +19,7 @@
 | `/metrics/prometheus` | GET | Prometheus 文本 |
 | `/api/requests` | GET | 请求日志（`?limit=`、`?id=`） |
 | `/load`、`/unload` | POST | 加载/卸载引擎 |
+| `/v1/vram` | POST | 调整专家缓存预留（引擎需 `--vram-elastic`，否则 400） |
 | `/settings` | GET/POST | 兼容端点（0.1.0 设置保存在浏览器本地） |
 | `/mcp` | GET | 兼容端点（无 MCP 服务器） |
 | `/`、`/monitor.html`、`/web/*` | GET | 对话页、监控页与资源 |
@@ -145,6 +146,9 @@ data: [DONE]
 `GET /api/requests`：`{loaded, auto_load, requests:[...]}`；`?id=` 返回单条。每条含 `id/path/model/state/started_at/wallclock_s/usage/timings/finish_reason/error/input/output/reasoning`。
 
 `POST /load` / `POST /unload`：加载等待 `READY`；卸载发 `QUIT` 并释放显存。
+
+`POST /v1/vram`：body `{"reserve_mib": 512, "device": 0}`；只有以 `--vram-elastic` 启动的引擎会执行，
+否则把引擎的拒绝原样返回为 400。
 
 ## 6. 引擎行协议
 
