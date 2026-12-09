@@ -331,7 +331,7 @@ python terminal/tools/quant_quality.py compare q8_0.tsv q4kxl.tsv --segments
 ### 7.5 Qwen4 KL 实测（2026-12-09，RTX 3060 12 GB）
 
 参考是 Unsloth `UD-Q8_K_XL`（不是 BF16）。254 个 next-token 位置，方法、脚本和逐项数据见
-`docs/EXPERIMENTS.md`；所有模型共用同一 `PLE-Q8_0` 表。
+`docs/EXPERIMENTS.md`；所有模型共用同一 `PLE-Q8_0` 表。下表“转换后大小”是 trunk+pack，不含共享 PLE（21.76 GB）。
 
 | 模型 | KL(ref‖model) nats | top-1 vs Q8 | 转换后大小 |
 |---|---:|---:|---:|
