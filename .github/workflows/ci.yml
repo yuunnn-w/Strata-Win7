@@ -70,21 +70,21 @@ jobs:
           python-version: '3.11'
       - name: Fetch the Qwen4 tokenizer files (13 MB, not weights)
         run: |
-          mkdir -p .research/qwen4-tokenizer
+          mkdir -p .research/fixtures/qwen4-tokenizer
           base=https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/main/tokenizer-compat
           for f in tokenizer.json chat_template.jinja; do
-            curl -fsSL "$base/$f" -o ".research/qwen4-tokenizer/$f"
+            curl -fsSL "$base/$f" -o ".research/fixtures/qwen4-tokenizer/$f"
           done
       - name: Build the tokenizer fixture GGUF
         run: |
           python tools/make_tokenizer_gguf.py \
-            --tokenizer .research/qwen4-tokenizer/tokenizer.json \
-            --template .research/qwen4-tokenizer/chat_template.jinja \
-            --out .research/qwen4-tokenizer/qwen4-tokenizer.gguf
+            --tokenizer .research/fixtures/qwen4-tokenizer/tokenizer.json \
+            --template .research/fixtures/qwen4-tokenizer/chat_template.jinja \
+            --out .research/fixtures/qwen4-tokenizer/qwen4-tokenizer.gguf
       - name: Golden vectors (15 renderings, 15 id lists)
         working-directory: shell
         env:
-          STRATA_QWEN4_TOKENIZER: ${{ github.workspace }}/.research/qwen4-tokenizer/qwen4-tokenizer.gguf
+          STRATA_QWEN4_TOKENIZER: ${{ github.workspace }}/.research/fixtures/qwen4-tokenizer/qwen4-tokenizer.gguf
         run: |
           cargo test -p strata-tokenizer --test qwen4_golden
           cargo test -p strata-chat --test qwen4_golden

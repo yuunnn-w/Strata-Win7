@@ -67,9 +67,47 @@
   - 6 个 axum 端到端测试：非流式、SSE、思考/正文分离、工具调用、图片 → SVE1 → `GENI`、health/models。
 - Playwright + 真实 Chrome：对话页可发消息并显示回复；监控页与对话页的 Monitor 标签无 JS 错误。
 
+## 0.2.0 KL 对比（Qwen4-35B-A3B，RTX 3060 12 GB）
+
+参考模型是 Unsloth `UD-Q8_K_XL`（主文件 40.53 GB），不是 BF16；因此下表是“对 Q8_K_XL”的 KL，
+绝对值会小于“对 BF16”的 KL，只用于同表内比较。上游 `qwen4_family.py` 的 BF16 数据可作锚点：
+`UD-Q8_K_XL` KL 0.0120 / top-1 97.97%，`UD-IQ3_XXS` KL 0.0337 / top-1 96.44%。
+
+方法：
+
+- 两段 128-token 文本（中文/英文/代码/数学），共 254 个 next-token 位置。
+- `strata --serve` + `STRATA_DUMP_FIRST_LOGITS`；对每个前缀发 `GEN 1 <ids[:k]>`，前缀复用，
+  每个请求只预填充 1 个 token。**native IQ pack 在 `generate` 模式下不会走 per-token dump 点，
+  `--dump-logits` 只会得到空文件；`STRATA_DUMP_FIRST_LOGITS` 是 native pack 唯一可用的出口。**
+- `--expert-cache 1 --expert-cache-cpu-order` 固定专家计算路径；同一 Q8 两次运行 KL = 0、top-1 31/31，
+  证明剩余差异不是缓存舍入噪声。
+- `STRATA_PREFILL_CPU_SHARE=0`、`STRATA_ADAPT_FETCH=0`；KL 在完整 248,320 词表上计算。
+- 所有模型共用同一 `Qwen4-35B-A3B-PLE-Q8_0.gguf`（21.76 GB），不计入下表大小。
+
+| 模型 | 源主文件 | 转换后 trunk+pack | KL(ref‖model) nats | bits/token | median KL | top-1 vs Q8 | PPL 文本 A/B |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| UD-Q8_K_XL（参考） | 40.53 GB | 42.44 GB | 0 | 0 | 0 | 100% | 7.18 / 2.84 |
+| GSQ-RCO IQ3_S | 16.61 GB | 18.01 GB | 0.0868 ± 0.0109 | 0.125 | 0.0246 | 92.1% | 6.42 / 2.83 |
+| GSQ-RCO IQ3_XXS | 15.54 GB | 16.93 GB | 0.1079 ± 0.0112 | 0.156 | 0.0350 | 84.6% | 6.59 / 2.85 |
+| UD-IQ3_XXS | 17.21 GB | 17.55 GB | **0.0777 ± 0.0092** | 0.112 | 0.0239 | 89.4% | 6.79 / 2.82 |
+| UD-IQ2_M | 15.09 GB | 15.43 GB | 0.1021 ± 0.0110 | 0.147 | 0.0303 | 87.8% | 6.95 / 2.68 |
+
+- 所有量化相对 Q8 都在 0.08–0.11 nats/token（0.11–0.16 bits/token），差距不大。
+- 同尺寸对 1：GSQ IQ3_S（18.01 GB）vs UD-IQ3_XXS（17.55 GB）。UD 的 mean KL 低 0.0091，
+  但配对 95% bootstrap CI 为 [-0.027, +0.009]（t=-1.01），**不显著**；GSQ 的 top-1 更高
+  （92.1% vs 89.4%）。
+- 同尺寸对 2：GSQ IQ3_XXS（16.93 GB）vs UD-IQ2_M（15.43 GB）。KL 0.108 vs 0.102，
+  CI [-0.022, +0.011]（t=-0.71），**不显著**；UD 小 1.5 GB，空间效率更好。
+- PPL 只在 127-token 单文本上统计，噪声大，且 Q8 参考的 PPL 不是最低；不要用 PPL 排序，以 KL 为准。
+- `--compat-bf16` 会把少量非原生 dense 张量舍入到 BF16（Q8 max |err| 0.0039；IQ 0.0156），
+  对五个模型一致；专家和 PLE 字节不变。
+
+结论：**没有统计显著的赢家**。Unsloth 的 mean KL 略低、空间效率更好；GSQ 的 top-1 略高。
+A4000 16 GB 上优先 UD-IQ3_XXS（约 17.5 GB）或 UD-IQ2_M（约 15.4 GB）；GSQ IQ3_S 作为 top-1 备选。
+
 ## 已知限制
 
 - Win7 真机尚未执行；导入表与 API 审计已完成。
 - A4000 16 GB 的显存/速度未测（3060 12 GB 上 IQ3_XXS 常驻约 10.4 GiB）。
-- `.strata` Compact/Balanced/Ultra 权重不在公开下载中，q4-lite 只验证到编译、启动与 Win7 链接。
+- `.strata` 权重已在 ModelScope 公开；Balanced 实测后因 12 GB 上仅 35.6% 专家驻留被删除，Compact 未下载；q4-lite 仍缺长期真实权重验证。
 - GPU 监控依赖 `nvidia-smi`；无 NVIDIA 驱动的机器上这些卡片显示 “—”。

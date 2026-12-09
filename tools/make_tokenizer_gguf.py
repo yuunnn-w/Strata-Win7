@@ -7,9 +7,9 @@ so the Rust reader is exercised through the same code path a downloaded weight f
 
 Usage:
     python tools/make_tokenizer_gguf.py \
-        --tokenizer .research/qwen4-tokenizer/tokenizer.json \
-        --template .research/qwen4-tokenizer/chat_template.jinja \
-        --out .research/qwen4-tokenizer/qwen4-tokenizer.gguf
+        --tokenizer .research/fixtures/qwen4-tokenizer/tokenizer.json \
+        --template .research/fixtures/qwen4-tokenizer/chat_template.jinja \
+        --out .research/fixtures/qwen4-tokenizer/qwen4-tokenizer.gguf
 
 This writes a fixture only; it is not part of a release and never downloads anything.
 """

@@ -184,6 +184,7 @@ impl FileConfig {
 /// Engine flags whose value is a path.  They are resolved against the config file's directory,
 /// so a package started from anywhere finds its `pack/`, GGUF shards and profile.
 const ENGINE_PATH_KEYS: &[&str] = &[
+    "model",
     "pack",
     "native",
     "native_dense_gguf",
@@ -196,6 +197,8 @@ const ENGINE_PATH_KEYS: &[&str] = &[
     "adapter",
     "lora",
     "control_vector",
+    "loop_file",
+    "vision",
 ];
 
 fn is_engine_path_key(key: &str) -> bool {
@@ -325,6 +328,7 @@ mmproj = "mmproj-BF16.gguf"
 pack = "pack-trunk40"
 native = "trunk40.gguf"
 native_dense_gguf = "C:/abs/trunk40.gguf"
+model = "m.strata"
 prefill = 4096
 "#).unwrap();
         let mut cfg = cfg;
@@ -333,6 +337,7 @@ prefill = 4096
         assert!(argv.contains(&"D:/delivery/pack-trunk40".to_string()), "{argv:?}");
         assert!(argv.contains(&"D:/delivery/trunk40.gguf".to_string()), "{argv:?}");
         assert!(argv.contains(&"C:/abs/trunk40.gguf".to_string()), "{argv:?}");
+        assert!(argv.contains(&"D:/delivery/m.strata".to_string()), "{argv:?}");
         assert!(argv.contains(&"4096".to_string()));
     }
 

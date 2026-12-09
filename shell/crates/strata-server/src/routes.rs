@@ -123,7 +123,10 @@ fn engine_health(state: &AppState) -> EngineHealth {
     let st = state.engine.state();
     let info_version = state.engine.version();
     EngineHealth {
-        mode: "gguf",
+        mode: match state.settings.engine_kind {
+            crate::engine::EngineKind::Q4Lite => "strata",
+            crate::engine::EngineKind::Strata => "gguf",
+        },
         state: match st {
             crate::engine::EngineState::Unloaded => "unloaded",
             crate::engine::EngineState::Loading => "loading",

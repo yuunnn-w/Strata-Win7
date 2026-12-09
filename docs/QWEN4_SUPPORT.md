@@ -196,7 +196,7 @@ strata-q4-lite.exe ^
 | 大小 | Compact 11.49 GB | UD-Q4_K_XL 通常更大 |
 | 12–16GB 适配 | 设计目标 | 需要 offload |
 | 可移植性 | 仅 Strata | llama.cpp 生态 |
-| 本项目状态 | **已用 CUDA 11.4 编译/启动；无 `.strata` 权重，未跑推理** | **已编译并端到端实测** |
+| 本项目状态 | **已用 CUDA 11.4 编译/启动；Balanced 实测后删除（12 GB 仅 35.6% 专家驻留）** | **已编译并端到端实测** |
 
 ### 3.4 对本项目的影响
 
@@ -298,7 +298,8 @@ strata-q4-lite.exe ^
 - “MTP 开/关文本一致”；
 - 没有 Qwen4 的 `quant_quality.py` 结果表。
 
-所以对 Qwen4 的结论是：**按量化族和 Qwen3.8 的同族数据推断，UD-Q4_K_XL 精度更高；但 Qwen4 上需要实测确认差距。**
+所以对 Qwen4 的结论是：**按量化族和 Qwen3.8 的同族数据推断，UD-Q4_K_XL 精度更高。**
+2026-12-09 已用 Q8_K_XL 参考实测 GSQ-RCO 与 Unsloth 的四档 KL，见 7.5。
 
 ### 7.3 Compact 档位的精度大概水平
 
@@ -326,6 +327,28 @@ python terminal/tools/quant_quality.py compare q8_0.tsv q4kxl.tsv --segments
 ```
 
 记录：同 top-1 比例、平均 KL、KL p99、困惑度；同一组 5 x 1,000 token（代码、文档、英文、德/法/日/中、agent transcript）。这是回答“哪个精度高”的唯一严谨方式。
+
+### 7.5 Qwen4 KL 实测（2026-12-09，RTX 3060 12 GB）
+
+参考是 Unsloth `UD-Q8_K_XL`（不是 BF16）。254 个 next-token 位置，方法、脚本和逐项数据见
+`docs/EXPERIMENTS.md`；所有模型共用同一 `PLE-Q8_0` 表。
+
+| 模型 | KL(ref‖model) nats | top-1 vs Q8 | 转换后大小 |
+|---|---:|---:|---:|
+| UD-Q8_K_XL（参考） | 0 | 100% | 42.44 GB |
+| GSQ-RCO IQ3_S | 0.0868 ± 0.0109 | 92.1% | 18.01 GB |
+| GSQ-RCO IQ3_XXS | 0.1079 ± 0.0112 | 84.6% | 16.93 GB |
+| **UD-IQ3_XXS** | **0.0777 ± 0.0092** | 89.4% | 17.55 GB |
+| UD-IQ2_M | 0.1021 ± 0.0110 | 87.8% | 15.43 GB |
+
+- 同尺寸对 1（GSQ IQ3_S vs UD-IQ3_XXS）：UD 的 mean KL 低 0.0091，但配对 95% bootstrap CI
+  [-0.027, +0.009]，**不显著**；GSQ 的 top-1 更高（92.1% vs 89.4%）。
+- 同尺寸对 2（GSQ IQ3_XXS vs UD-IQ2_M）：0.108 vs 0.102，CI [-0.022, +0.011]，**不显著**；
+  UD 小 1.5 GB，空间效率更好。
+- 上游对 BF16 的数据可作锚点：UD-IQ3_XXS 0.0337 / 96.44% top-1，UD-Q8_K_XL 0.0120 / 97.97%。
+  本表是“对 Q8”，绝对值不可与上游直接比，只用于同表排序。
+- 结论：**没有统计显著的赢家**；Unsloth 的 mean KL 略低、空间效率更好，GSQ 的 top-1 略高。
+  A4000 16 GB 上优先 UD-IQ3_XXS（约 17.5 GB）；要更多上下文/缓存余量可选 UD-IQ2_M（约 15.4 GB）。
 
 ---
 
