@@ -2,17 +2,54 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.29, commit `3f72fa282604d2405e00a73c928c5076bc0c0df0`).
+v0.2.29, commit `3f72fa282604d2405e00a73c928c5076bc0c0df0`). The page is served by our Rust
+server at `/` and `/monitor.html`, with its assets under `/web/`.
 
-## What changed for Strata-Win7
+## What Strata-Win7 changes
 
-- The page is served by the Rust server at `/` (and `/monitor.html`), with its assets under `/web/`.
-- Endpoints that do not exist in 0.1.0 are answered by small compatibility handlers:
-  `/settings` (local settings only), `/mcp` (empty list); `/config` is absent, so the run-config
-  card hides itself.
-- Image generation, Experts and MCP views are hidden: 0.1.0 serves text and picture **input**.
-- The standalone monitor page uses `/v1/status` and `/api/requests`, which the Rust server
-  answers in the same shape as upstream.
+Serving and endpoints:
+
+- Endpoints that do not exist in this product are answered by small compatibility handlers:
+  `/settings` (per-client settings stay in the browser), `/mcp` (empty list); `/config` is absent,
+  so the run-config card hides itself.
+- `/metrics`, `/v1/status` and `/api/requests` keep the upstream field names, and 0.2.1 fills in the
+  fields the upstream page reads but this server used to omit: prompt progress (`PP`), the reused
+  prefix (`RESUME`), prefill rate, the engine's `INFO` facts (expert slots, spec window, free VRAM),
+  system RAM, GPU power limit, PCIe throughput, and the decode/prefill history arrays.
+- The page's own files are served with `Cache-Control: no-cache`, so an upgraded build is not read
+  from a stale browser cache.
+
+Language:
+
+- Chinese is the default language (`locales/zh.json`, 550+ entries); the language stays selectable
+  in About > Settings, and `?lang=` pins it for a single load.
+- The Monitor, About and the standalone `/monitor.html` pages go through the same catalogs as the
+  chat; upstream left those views English-only.
+
+Chat:
+
+- The saved-chats list and message editing (copy / regenerate / edit / rewind / branch) are on by
+  default; chats can be pinned into their own group; the header shows the chat title, the model, the
+  context window and how much of it this conversation uses.
+- While an answer streams, the composer shows the live token count and speed, a “jump to the newest
+  message” button appears when the reader has scrolled away, and the thinking panel follows the text
+  until the reader scrolls it by hand.
+- An empty chat offers prompt suggestions and the model's capability chips.
+- Shortcuts: `Ctrl/Cmd+K` search, `Ctrl/Cmd+Shift+O` new chat, `Ctrl/Cmd+/` chat settings,
+  `Esc` stop or close.
+
+Rendering:
+
+- The Markdown renderer was rewritten: heading levels 1-6, nested lists, task items, ordered-list
+  start numbers, table alignment, images, autolinks, strikethrough, escapes, and syntax colouring of
+  completed code blocks (comments, strings, numbers, keywords, calls, tags). Half-written blocks
+  stream as plain text, as before. Rules are covered by `tools/mdcheck.mjs`.
+- Math is rendered by KaTeX by default (offline, vendored under `vendor/katex/`); it remains a
+  switch in Chat settings.
+
+## What is not used
+
+Image generation, Experts and MCP views stay hidden: this product serves text and picture **input**.
 
 ## License
 

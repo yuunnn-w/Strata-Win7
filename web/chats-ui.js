@@ -83,15 +83,19 @@ async function setChatList(on, fromScreen) {
 }
 
 function groupName(key) {
-  return {today: tr("group.today", "Today"), yesterday: tr("group.yesterday", "Yesterday"), week: tr("group.week", "Previous 7 days"),
-          month: tr("group.month", "Previous 30 days"), older: tr("group.older", "Older")}[key];
+  return {pinned: tr("group.pinned", "Pinned"), today: tr("group.today", "Today"), yesterday: tr("group.yesterday", "Yesterday"),
+          week: tr("group.week", "Previous 7 days"), month: tr("group.month", "Previous 30 days"), older: tr("group.older", "Older")}[key];
 }
 function chatItem(c) {
   const t = H.chatTitle(c, untitled());
   const row = node("div", `chat-item${c.id === chatId ? " on" : ""}`);
   row.dataset.id = c.id;
+  row.dataset.pinned = String(!!c.pinned);
   row.innerHTML = `<button class="chat-item__title" data-open-chat title="${esc(t)}">${esc(t)}</button>` +
     `<span class="chat-item__actions">` +
+    `<button class="st-btn st-btn--icon chat-item__pin" data-pin aria-pressed="${c.pinned ? "true" : "false"}" ` +
+    `aria-label="${esc(c.pinned ? tr("sidebar.unpin", "Unpin this chat") : tr("sidebar.pin", "Pin this chat"))}" ` +
+    `title="${esc(c.pinned ? tr("sidebar.unpinShort", "Unpin") : tr("sidebar.pinShort", "Pin"))}">${icon("pin")}</button>` +
     `<button class="st-btn st-btn--icon" data-rename aria-label="${esc(tr("sidebar.rename", "Rename this chat"))}" title="${esc(tr("sidebar.renameShort", "Rename"))}">${icon("edit")}</button>` +
     `<button class="st-btn st-btn--icon" data-delete aria-label="${esc(tr("sidebar.delete", "Delete this chat"))}" title="${esc(tr("sidebar.deleteShort", "Delete"))}">${icon("trash")}</button>` +
     `</span>`;
@@ -106,14 +110,27 @@ function renderSidebar() {
   if (!list.length) {
     box.appendChild(node("p", "muted small sidebar-empty", sidebarQuery.trim() ? tr("sidebar.noMatch", "No chat matches") : tr("sidebar.none", "No chats yet")));
   } else {
+    const pinned = list.filter((c) => c.pinned);
+    const rest = list.filter((c) => !c.pinned);
+    if (pinned.length) {
+      box.appendChild(node("p", "sidebar-group", groupName("pinned")));
+      for (const c of pinned) box.appendChild(chatItem(c));
+    }
     let group = "";
-    for (const c of list) {
+    for (const c of rest) {
       const g = H.groupKey(c.time);
       if (g !== group) { group = g; box.appendChild(node("p", "sidebar-group", groupName(g))); }
       box.appendChild(chatItem(c));
     }
   }
   $("sidebar-foot").textContent = tr("sidebar.foot", {one: "{n} chat · kept in this browser", other: "{n} chats · kept in this browser"}, {n: chats.length});
+}
+function togglePin(c) {
+  c.pinned = !c.pinned;
+  chatStore.put(H.cleanChat(c));
+  renderSidebar();
+  toast("info", c.pinned ? tr("sidebar.pinned", "Pinned") : tr("sidebar.unpinned", "Unpinned"),
+        H.chatTitle(c, untitled()), 2500);
 }
 
 function showChat(c) {
@@ -271,21 +288,27 @@ function undoHistory() {
 const hiddenText = (n) => tr("hist.hidden", {one: "{n} message hidden", other: "{n} messages hidden"}, {n});
 
 function msgActions(m, i) {
-  if (!settings.chatEdit) return null;
-  if (busy && busy.msg === m) return null;              // the answer being written has no buttons until it is done
   const row = node("div", "history-actions");
   const lock = historyLocked();
-  const add = (label, title, run) => {
-    const b = node("button", "st-btn st-btn--secondary", label);
-    b.type = "button"; b.title = title; b.disabled = lock; b.onclick = run;
+  const add = (ic, label, title, run, disabled = lock) => {
+    const b = node("button", "st-btn st-btn--secondary history-action");
+    b.type = "button"; b.title = title; b.setAttribute("aria-label", title); b.disabled = disabled;
+    b.innerHTML = `${icon(ic, "st-icon st-icon--sm")}<span>${esc(label)}</span>`;
+    b.onclick = run;
     row.appendChild(b);
+    return b;
   };
+  const copy = add("copy", tr("chat.copy", "Copy"),
+                   m.role === "assistant" ? tr("chat.copyAnswer", "Copy the answer") : tr("chat.copyMessage", "Copy this message"),
+                   () => copyText(m.text || "", copy), !m.text);
+  copy.dataset.msgCopy = "";
+  if (!settings.chatEdit) return row;
   const last = i === messages.length - 1;
   if (m.role === "assistant" || last) {
-    add(tr("hist.regenerate", "Regenerate"), tr("hist.regenerateTitle", "Ask for a new answer to this question. Tools may run again."), () => regenerateAt(i));
+    add("refresh", tr("hist.regenerate", "Regenerate"), tr("hist.regenerateTitle", "Ask for a new answer to this question. Tools may run again."), () => regenerateAt(i));
   }
-  if (m.role === "assistant") add(tr("hist.editAnswer", "Edit answer"), tr("hist.editAnswerTitle", "Correct the answer's text. No request is sent."), () => editAnswerAt(i));
-  add(tr("hist.rewind", "Rewind to here"), tr("hist.rewindTitle", "Go back to this point in the chat"), () => openRewind(i));
+  if (m.role === "assistant") add("edit", tr("hist.editAnswer", "Edit"), tr("hist.editAnswerTitle", "Correct the answer's text. No request is sent."), () => editAnswerAt(i));
+  add("clock", tr("hist.rewind", "Rewind"), tr("hist.rewindTitle", "Go back to this point in the chat"), () => openRewind(i));
   return row;
 }
 // true when a history change may start now (and says why not when it may not)
@@ -461,6 +484,7 @@ function initChats() {
     if (!row) return;
     const c = chats.find((x) => x.id === row.dataset.id);
     if (!c) return;
+    if (e.target.closest("[data-pin]")) { togglePin(c); return; }
     if (e.target.closest("[data-delete]")) { deleteChat(c); return; }
     if (e.target.closest("[data-rename]")) { renameChat(row, c); return; }
     openChat(c.id);

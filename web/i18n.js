@@ -63,7 +63,8 @@
     let next = null;
     if (code !== "en") {
       try {
-        const r = await root.fetch(`web/locales/${code}.json`);
+        // no-store: a new build ships new wording, and a cached catalog would keep the old sentences
+        const r = await root.fetch(`web/locales/${code}.json`, {cache: "no-store"});
         const j = r.ok ? await r.json() : null;
         if (j && typeof j === "object" && !Array.isArray(j)) next = j;
       } catch (e) { /* the English text stays */ }

@@ -48,6 +48,9 @@
   --st-danger:#e0283f;   --st-danger-tint:#fdecee;  --st-danger-text:#b01a2e; /* (derived) */
 
   --st-code-bg:#1b1f23;  --st-code-ink:#e6e9ec;  /* code blocks stay dark in both themes (derived) */
+  /* code colouring, for the same dark background in both themes (derived) */
+  --st-code-cmt:#8b949e; --st-code-str:#7ee787; --st-code-kw:#ff7b72;
+  --st-code-num:#f0b429; --st-code-fn:#d2a8ff; --st-code-tag:#7cc7ff;
 
   --st-sh-card:0 18px 7px rgba(0,0,0,.01),0 10px 6px rgba(0,0,0,.02),0 4px 4px rgba(0,0,0,.03),0 1px 2px rgba(0,0,0,.04);
   --st-sh-bar:0 54px 21px rgba(0,0,0,.01),0 30px 18px rgba(0,0,0,.03),0 13px 13px rgba(0,0,0,.05),0 3px 7px rgba(0,0,0,.06);

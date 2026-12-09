@@ -16,6 +16,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem("strata." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem("strata." + k, JSON.stringify(v)); return true; } catch (e) { return false; } },
 };
+const DEFAULT_LANG = "zh";                   // About > Settings keeps the reader's choice
 
 // ------------------------------------------------------------------ toasts
 function toast(kind, title, text = "", ms = 3500, action = null) {
@@ -111,6 +112,7 @@ $("api-key").oninput = () => saveApiKey();
 $("api-key").onchange = () => saveApiKey(true);
 
 let health = {model: "strata", family: null, images: false, max_context: 0};
+const healthContext = () => (health.engine && health.engine.context) || health.max_context || 0;
 function thinkingForFamily(v, family = health && health.family) {
   if (family === "hy4") {
     if (v === "none" || v === "no_think" || v === "off") return "none";
@@ -136,10 +138,55 @@ function syncThinkingUI() {
   }
 }
 // the texts that depend on what this server offers: the empty chat's line and the attach button's hint
+const SUGGESTIONS = [
+  {title: "chat.suggest.explain.title", titleText: "Explain a concept",
+   text: "chat.suggest.explain.text", textText: "A hard idea, in plain language.",
+   prompt: "chat.suggest.explain.prompt", promptText: "Explain how attention works in a large language model, step by step, in plain language."},
+  {title: "chat.suggest.code.title", titleText: "Write or review code",
+   text: "chat.suggest.code.text", textText: "A function, a fix, or a second pair of eyes.",
+   prompt: "chat.suggest.code.prompt", promptText: "Write a Rust function that retries a fallible async call with exponential backoff, and explain the edge cases."},
+  {title: "chat.suggest.summarize.title", titleText: "Summarize a document",
+   text: "chat.suggest.summarize.text", textText: "Key points and next actions from a file.",
+   prompt: "chat.suggest.summarize.prompt", promptText: "Summarize the key points of the text I attach, then list the concrete next actions."},
+  {title: "chat.suggest.plan.title", titleText: "Plan a task",
+   text: "chat.suggest.plan.text", textText: "Milestones, risks, and the first step.",
+   prompt: "chat.suggest.plan.prompt", promptText: "Turn this goal into a concrete plan with milestones, risks, and the first step: "},
+];
+function renderSuggestions() {
+  const box = $("chat-suggestions");
+  if (!box) return;
+  box.innerHTML = "";
+  for (const s of SUGGESTIONS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chat-suggestion";
+    const title = document.createElement("strong");
+    title.textContent = tr(s.title, s.titleText);
+    const text = document.createElement("span");
+    text.textContent = tr(s.text, s.textText);
+    b.append(title, text);
+    b.onclick = () => {
+      $("input").value = tr(s.prompt, s.promptText);
+      autosize();
+      $("input").focus();
+    };
+    box.appendChild(b);
+  }
+}
 function renderEmptyChat() {
   $("attach-btn").title = health.images ? tr("composer.attachPictures", "Attach a text file or a picture (or drop it here)")
                                         : tr("composer.attach", "Attach a text file (or drop it here). Pictures are not available with this model.");
   $("chat-empty-sub").textContent = tr("chat.emptyModel", "{model} runs on this PC. Nothing leaves it.", {model: health.model});
+  const chips = $("chat-empty-chips");
+  if (chips) {
+    chips.innerHTML = "";
+    const add = (label) => { const s = document.createElement("span"); s.textContent = label; chips.appendChild(s); };
+    if (healthContext()) add(tr("chat.chip.context", "{n} context", {n: ctxfmt(healthContext())}));
+    add(tr("chat.chip.local", "Local inference"));
+    if (health.images) add(tr("chat.chip.vision", "Pictures"));
+    if (health.thinking) add(tr("chat.chip.thinking", "Thinking"));
+  }
+  renderSuggestions();
 }
 async function loadHealth() {
   try {
@@ -158,21 +205,23 @@ async function loadHealth() {
 }
 
 // ------------------------------------------------------------------ Monitor
+// The label text is marked with data-i18n (the nested span keeps the icon), so the cards follow the
+// language chosen in About > Settings, whatever order the page loads in.
 const METRICS = [
-  {key: "model", label: "Model", icon: "info", unit: ""},
-  {key: "speed", label: "Speed", icon: "gauge", unit: "t/s", series: "tok_s"},
+  {key: "model", label: "Model", i18n: "monitor.labelModel", icon: "info", unit: ""},
+  {key: "speed", label: "Speed", i18n: "monitor.labelSpeed", icon: "gauge", unit: "t/s", series: "tok_s"},
   // #5484: what the load is (NVML, amdgpu and the Mac report time busy, not compute in use)
-  {key: "gpu", label: "GPU load", icon: "gpu", unit: "%", series: "gpu_util", max: 100,
-   hint: "Share of the time the GPU had work to do. It does not say how much of its compute is in use."},
-  {key: "vram", label: "VRAM", icon: "layers", unit: "GB", series: "gpu_mem_used"},
-  {key: "temp", label: "GPU temp", icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
-  {key: "power", label: "Power", icon: "bolt", unit: "W", series: "gpu_power"},
-  {key: "pcie", label: "PCIe", icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
-  {key: "cpu", label: "CPU", icon: "cpu", unit: "%", series: "cpu", max: 100},
+  {key: "gpu", label: "GPU load", i18n: "monitor.labelGpu", icon: "gpu", unit: "%", series: "gpu_util", max: 100,
+   hint: "Share of the time the GPU had work to do. It does not say how much of its compute is in use.", hintI18n: "monitor.hintGpu"},
+  {key: "vram", label: "VRAM", i18n: "monitor.labelVram", icon: "layers", unit: "GB", series: "gpu_mem_used"},
+  {key: "temp", label: "GPU temp", i18n: "monitor.labelTemp", icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
+  {key: "power", label: "Power", i18n: "monitor.labelPower", icon: "bolt", unit: "W", series: "gpu_power"},
+  {key: "pcie", label: "PCIe", i18n: "monitor.labelPcie", icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
+  {key: "cpu", label: "CPU", i18n: "monitor.labelCpu", icon: "cpu", unit: "%", series: "cpu", max: 100},
 ];
 $("metrics").innerHTML = METRICS.map((m) => `
   <div class="st-card metric-card${m.key === "model" ? " model-card" : ""}"><div class="st-metric">
-    <span class="st-metric__label" id="ml-${m.key}"${m.hint ? ` title="${esc(m.hint)}"` : ""}>${icon(m.icon, "st-icon st-icon--sm")}${esc(m.label)}</span>
+    <span class="st-metric__label" id="ml-${m.key}"${m.hintI18n ? ` data-i18n-title="${m.hintI18n}"` : ""}${m.hint ? ` title="${esc(m.hint)}"` : ""}>${icon(m.icon, "st-icon st-icon--sm")}<span data-i18n="${m.i18n}">${esc(m.label)}</span></span>
     ${m.key === "speed" ? `<div class="speed-values">
       <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">Decode</span><span class="st-metric__sub speed-range" id="sr-speed"></span></div>
       <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">Prefill</span><span class="st-metric__sub speed-range" id="sr-prefill"></span></div>
@@ -406,6 +455,9 @@ function render(m) {
   }
   modelButton(live);
   if (!modelOp && !localLoad && live.queued > 0) setPill("queued", tr("pill.queued", "{n} queued", {n: live.queued}));
+  renderChatHead();
+  renderContextChip(live, eng, last);
+  renderComposerLive(live);
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
   if (tab === "about") renderAbout(eng, hw, st);
@@ -430,28 +482,29 @@ function renderConvCache(c) {
     $("cc-mem-text").textContent = `${gb(c.bytes)} / ${gb(budget)} GB`;
     $("cc-mem-bar").style.width = pct(c.bytes, budget);
   }
-  $("cc-sum").textContent = c.requests ? `${fmt(c.requests_reused)} of ${fmt(c.requests)} requests reused part of their prompt` : "";
-  const share = c.prompt_tokens ? ` (${fmt((100 * c.reused_tokens) / c.prompt_tokens)}% of all prompt tokens)` : "";
-  const event = c.last_event ? `${c.last_event === "parked" ? "Parked" : "Restored"} ${fmt(c.last_tokens)} tokens, ${since(c.last_at)}` : null;
+  $("cc-sum").textContent = c.requests ? tr("cc.sum", "{reused} of {total} requests reused part of their prompt", {reused: fmt(c.requests_reused), total: fmt(c.requests)}) : "";
+  const share = c.prompt_tokens ? tr("cc.share", " ({p}% of all prompt tokens)", {p: fmt((100 * c.reused_tokens) / c.prompt_tokens)}) : "";
+  const event = c.last_event ? `${c.last_event === "parked" ? tr("cc.parked", "Parked") : tr("cc.restored", "Restored")} ${fmt(c.last_tokens)} ${tr("cc.tokens", "tokens")}, ${since(c.last_at)}` : null;
   facts($("cc-facts"), [
-    ["Last request", c.last_prompt != null ? `${fmt(c.last_reused || 0)} of ${fmt(c.last_prompt)} prompt tokens reused` : null],
-    ["Reused since start", c.requests ? `${fmt(c.reused_tokens)} tokens${share}` : null],
-    ["Parked / restored", c.enabled ? `${fmt(c.parks)} / ${fmt(c.restores)}${c.evictions ? ` · ${fmt(c.evictions)} evicted` : ""}` : null],
-    ["Last switch", c.enabled ? event : null],
+    [tr("cc.lastRequest", "Last request"), c.last_prompt != null ? tr("cc.lastReused", "{reused} of {total} prompt tokens reused", {reused: fmt(c.last_reused || 0), total: fmt(c.last_prompt)}) : null],
+    [tr("cc.reusedSince", "Reused since start"), c.requests ? `${fmt(c.reused_tokens)} ${tr("cc.tokens", "tokens")}${share}` : null],
+    [tr("cc.parkedRestored", "Parked / restored"), c.enabled ? `${fmt(c.parks)} / ${fmt(c.restores)}${c.evictions ? ` · ${fmt(c.evictions)} ${tr("cc.evicted", "evicted")}` : ""}` : null],
+    [tr("cc.lastSwitch", "Last switch"), c.enabled ? event : null],
   ]);
   $("cc-note").textContent = c.enabled
-    ? "A request that continues a parked conversation gets its state back instead of reading it again; the oldest goes when the slots or the memory are full."
-    : "The engine keeps the last conversation's state, so a follow-up reads only what is new. To keep several conversations (agents taking turns), add \"--conversation-cache-mib\", \"8192\" to the run config's args (docs/DETAILS.md).";
+    ? tr("cc.noteOn", "A request that continues a parked conversation gets its state back instead of reading it again; the oldest goes when the slots or the memory are full.")
+    : tr("cc.noteOff", "The engine keeps the last conversation's state, so a follow-up reads only what is new. To keep several conversations (agents taking turns), add \"--conversation-cache-mib\", \"8192\" to the run config's args (docs/DETAILS.md).");
 }
 
+const atSpeed = (r, d = 0) => tr("state.atSpeed", " at {r} tok/s", {r: fmt(r, d)});
 function renderTotals(t) {
   if (!t || !t.requests) return "";
   const since = new Date(t.since * 1000).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
   const read = t.prompt_tokens - t.reused;
-  const pSpeed = t.prompt_ms > 0 && read > 0 ? ` at ${fmt(read / (t.prompt_ms / 1000))} tok/s` : "";
-  const oSpeed = t.decode_ms > 0 && t.output_tokens > 0 ? ` at ${fmt(t.output_tokens / (t.decode_ms / 1000), 1)} tok/s` : "";
-  return `Since ${since}: ${fmt(t.requests)} requests · ${fmt(read)} prompt tokens read${pSpeed} (${fmt(t.reused)} reused) · ` +
-         `${fmt(t.output_tokens)} written${oSpeed}`;
+  const pSpeed = t.prompt_ms > 0 && read > 0 ? atSpeed(read / (t.prompt_ms / 1000)) : "";
+  const oSpeed = t.decode_ms > 0 && t.output_tokens > 0 ? atSpeed(t.output_tokens / (t.decode_ms / 1000), 1) : "";
+  return tr("req.totals", "Since {since}: {requests} requests · {read} prompt tokens read{pSpeed} ({reused} reused) · {written} written{oSpeed}",
+            {since, requests: fmt(t.requests), read: fmt(read), pSpeed, reused: fmt(t.reused), written: fmt(t.output_tokens), oSpeed});
 }
 /* The machine's PCIe link for the PCIe card: with several cards the one with the slowest link (gpu_pcie_bottleneck, which the server names
    from ONE card: its generation, width and the generation it can reach), else the top-level fields (one card, or a server from before it).
@@ -496,8 +549,8 @@ function fillSpeedRange() {
   const range = speedRange([...speedWin.values()]);
   for (const [id, key, d] of [["sr-speed", "decode", 1], ["sr-prefill", "prefill", 0]]) {
     const r = range[key], el = $(id);
-    el.textContent = r ? `min ${fmt(r.min, d)} · max ${fmt(r.max, d)}` : "";
-    el.title = r ? `The slowest and the fastest of the last ${fmt(r.n)} requests. The server keeps up to 500.` : "";
+    el.textContent = r ? tr("speed.minMax", "min {min} · max {max}", {min: fmt(r.min, d), max: fmt(r.max, d)}) : "";
+    el.title = r ? tr("speed.rangeTitle", "The slowest and the fastest of the last {n} requests. The server keeps up to 500.", {n: fmt(r.n)}) : "";
   }
 }
 // Power and temperature averages (#4968): a sample is taken at each poll while the server is working (queued, reading or generating;
@@ -524,7 +577,9 @@ function hwSample(win, last, now, hw, working) {
   win.push({w, t: g.map((x) => x.temp), p: hw.gpu_power, names: g.map((x) => x.name)});
   return win.length > 21600 ? win.slice(-18000) : win;
 }
-const spanText = (s) => (s < 90 ? `${fmt(s)} s` : s < 5400 ? `${fmt(s / 60)} min` : `${fmt(s / 3600, 1)} h`);
+const spanText = (s) => (s < 90 ? `${fmt(s)} ${tr("unit.seconds", "s")}`
+                    : s < 5400 ? `${fmt(s / 60)} ${tr("unit.minutes", "min")}`
+                    : `${fmt(s / 3600, 1)} ${tr("unit.hours", "h")}`);
 function sampleHw(hw, working, key) {
   const now = Date.now() / 1000;
   if (hwKey !== key) { hwWin = []; hwKey = key; hwLast = null; }
@@ -533,16 +588,16 @@ function sampleHw(hw, working, key) {
   const avg = hwAverages(hwWin), span = spanText(avg.seconds);
   const pe = $("sr-power");
   if (pe) {
-    pe.textContent = avg.power != null ? `avg ${fmt(avg.power)} W` : "";
-    pe.title = avg.power != null ? `Average power while the server was working, over the ${span} this page has watched. Idle time is left out.` : "";
+    pe.textContent = avg.power != null ? `${tr("metric.avg", "avg")} ${fmt(avg.power)} W` : "";
+    pe.title = avg.power != null ? tr("metric.avgPowerTitle", "Average power while the server was working, over the {span} this page has watched. Idle time is left out.", {span}) : "";
   }
   const te = $("sr-temp");
   if (te) {
     const any = avg.temps.some((x) => x != null);
-    te.textContent = any ? `avg ${avg.temps.map((x) => (x == null ? "–" : fmt(x))).join(" / ")}` : "";
+    te.textContent = any ? `${tr("metric.avg", "avg")} ${avg.temps.map((x) => (x == null ? "–" : fmt(x))).join(" / ")}` : "";
     const names = hwWin.length ? hwWin[hwWin.length - 1].names : [];
     const detail = avg.temps.map((x, i) => (x == null || !names[i] ? null : `${names[i]}: ${fmt(x)} °C`)).filter(Boolean).join(" · ");
-    te.title = any ? `${detail ? detail + "\n" : ""}Average temperature of each card while the server was working, over the ${span} this page has watched. Idle time is left out.` : "";
+    te.title = any ? `${detail ? detail + "\n" : ""}${tr("metric.avgTempTitle", "Average temperature of each card while the server was working, over the {span} this page has watched. Idle time is left out.", {span})}` : "";
   }
 }
 
@@ -599,40 +654,45 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     b.classList.toggle("on", lit);
   }
   const prog = $("state-progress");
-  let label = "Waiting for a request", detail = "", pct = 0;
+  let label = tr("state.waiting", "Waiting for a request"), detail = "", pct = 0;
   if (modelOp === "load" || (busy != null && live.state === "unloaded" && !imageNow)) {
-    label = "Loading";
+    label = tr("state.loading", "Loading");
     delete prog.dataset.tone;
-    detail = "The model is loading.";
+    detail = tr("state.loadingModel", "The model is loading.");
   } else if (imageNow && (live.state === "unloaded" || live.state === "reading" || live.state === "generating" || live.state === "idle")) {
-    label = live.state === "unloaded" ? "Loading" : "Generating image";
+    label = live.state === "unloaded" ? tr("state.loading", "Loading") : tr("state.image", "Generating image");
     delete prog.dataset.tone;
-    detail = live.state === "unloaded" ? "The model is loading." : "An image is generating. It finishes on its own.";
+    detail = live.state === "unloaded" ? tr("state.loadingModel", "The model is loading.")
+                                       : tr("state.imageNote", "An image is generating. It finishes on its own.");
   } else if (modelOp === "unload") {
-    label = "Unloading";
+    label = tr("state.unloading", "Unloading");
     delete prog.dataset.tone;
-    detail = "Freeing the GPU.";
+    detail = tr("state.freeing", "Freeing the GPU.");
   } else if (live.state === "reading") {
-    label = "Reading prompt";
+    label = tr("state.reading", "Reading prompt");
     prog.dataset.tone = "info";
     if (live.prompt_total) {
       pct = (100 * live.prompt_read) / live.prompt_total;
-      detail = `${fmt(live.prompt_read)} / ${fmt(live.prompt_total)} tokens · ${fmt(pct)}%`;
+      detail = tr("state.readingDetail", "{read} / {total} tokens · {pct}%",
+                  {read: fmt(live.prompt_read), total: fmt(live.prompt_total), pct: fmt(pct)});
     } else {
-      detail = `${fmt(live.prompt_tokens)} tokens`;
+      detail = tr("state.readingCount", "{n} tokens", {n: fmt(live.prompt_tokens)});
     }
   } else if (live.state === "generating") {
-    label = live.phase ? live.phase[0].toUpperCase() + live.phase.slice(1) : "Generating";
+    label = live.phase === "decode" ? tr("state.decoding", "Decoding")
+          : live.phase === "prefill" ? tr("state.prefilling", "Reading prompt")
+          : tr("state.generating", "Generating");
     delete prog.dataset.tone;
     pct = live.max_tokens ? Math.min(100, (100 * live.generated) / live.max_tokens) : 0;
-    detail = `${fmt(live.generated)} tokens · ${fmt(live.tok_s, 1)} tok/s`;
+    detail = tr("state.generatingDetail", "{n} tokens · {rate} tok/s", {n: fmt(live.generated), rate: fmt(live.tok_s, 1)});
   } else if (live.state === "unloaded") {
-    label = "Unloaded";
+    label = tr("state.unloaded", "Unloaded");
     delete prog.dataset.tone;
-    detail = "Load brings it back. A message does too.";
+    detail = tr("state.unloadedNote", "Load brings it back. A message does too.");
   } else if (last) {
     delete prog.dataset.tone;
-    detail = `last: ${fmt(last.output_tokens)} tokens${last.decode_tok_s ? ` at ${fmt(last.decode_tok_s, 1)} tok/s` : ""}`;
+    detail = tr("state.lastRequest", "last: {n} tokens{speed}",
+                {n: fmt(last.output_tokens), speed: last.decode_tok_s ? tr("state.atSpeed", " at {r} tok/s", {r: fmt(last.decode_tok_s, 1)}) : ""});
   }
   $("state-label").textContent = label;
   $("state-detail").textContent = detail;
@@ -646,11 +706,16 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const avgPrefill = totals && totals.prompt_ms > 0 && readTokens > 0 ? readTokens / (totals.prompt_ms / 1000) : null;
   const speed = live.state === "generating" ? live.tok_s : avgDecode != null ? avgDecode : last ? last.decode_tok_s : null;
   setMetric("speed", speed == null ? null : fmt(speed, 1), "t/s",
-            live.state === "generating" ? "Decode now" : avgDecode != null ? "Decode · run average" : last ? "Decode last request" : "Decode");
+            live.state === "generating" ? tr("metric.decodeNow", "Decode now")
+            : avgDecode != null ? tr("metric.decodeRun", "Decode · run average")
+            : last ? tr("metric.decodeLast", "Decode last request") : tr("metric.decode", "Decode"));
   const prefill = live.state !== "idle" ? live.prefill_tok_s_mean
                 : avgPrefill != null ? avgPrefill : last && last.prompt_ms > 0 ? Math.max(0, last.prompt_tokens - (last.reused || 0)) / (last.prompt_ms / 1000) : null;
   setMetric("prefill", prefill == null ? null : fmt(prefill), "t/s",
-            live.state === "reading" ? "Prefill now" : live.state === "generating" ? "Prefill this request" : avgPrefill != null ? "Prefill · run average" : last ? "Prefill last request" : "Prefill");
+            live.state === "reading" ? tr("metric.prefillNow", "Prefill now")
+            : live.state === "generating" ? tr("metric.prefillThis", "Prefill this request")
+            : avgPrefill != null ? tr("metric.prefillRun", "Prefill · run average")
+            : last ? tr("metric.prefillLast", "Prefill last request") : tr("metric.prefill", "Prefill"));
   spark("sp-speed", h.tok_s);
   spark("sp-prefill", h.prefill_tok_s_mean);
   if (speedWinSince !== (totals && totals.since)) { speedWin = new Map(); speedWinSince = totals && totals.since; pullSpeedWindow(); }
@@ -660,24 +725,27 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   // a model split across several cards (issue #112): the cards show their total / mean / hottest, and each card's own
   const per = (f) => (hw.gpus || []).map((g) => `GPU ${g.index} ${f(g)}`).join(" · ");
   const multi = (hw.gpus || []).length > 1;
+  const notAvailable = () => tr("metric.notAvailable", "not available");
   setMetric("gpu", hw.gpu_util == null ? null : fmt(hw.gpu_util), "%",
-            multi ? per((g) => (g.util == null ? "–" : `${fmt(g.util)}%`)) : st.gpu_name || (st.gpu_note ? "not available" : ""));
+            multi ? per((g) => (g.util == null ? "–" : `${fmt(g.util)}%`)) : st.gpu_name || (st.gpu_note ? notAvailable() : ""));
   spark("sp-gpu", h.gpu_util, 100);
   setMetric("vram", hw.gpu_mem_used == null ? null : gb(hw.gpu_mem_used), hw.gpu_mem_total ? `/ ${gb(hw.gpu_mem_total, 0)} GB` : "GB",
             multi ? per((g) => (g.mem_used == null ? "–" : `${gb(g.mem_used)} GB`))
-                  : eng.expert_slots ? `${fmt(eng.expert_slots)} experts cached` : (st.gpu_note ? "not available on Windows AMD yet" : ""));
+                  : eng.expert_slots ? tr("metric.expertsCached", "{slots}{all} experts cached",
+                                          {slots: fmt(eng.expert_slots), all: eng.experts ? ` / ${fmt(eng.experts)}` : ""})
+                                     : (st.gpu_note ? notAvailable() : ""));
   spark("sp-vram", h.gpu_mem_used, hw.gpu_mem_total);
   // #5457: a card the server cannot read (a Mac has no temperature or power without root and no PCIe link; a Windows AMD card)
   // says so, with the server's own reason, whether or not the GPU has a name
   const unread = (v) => v == null && !multi && !!st.gpu_note;
   setMetric("temp", hw.gpu_temp == null ? null : fmt(hw.gpu_temp), "°C",
-            multi ? per((g) => (g.temp == null ? "–" : `${fmt(g.temp)}°`)) : unread(hw.gpu_temp) ? "not available" : "",
+            multi ? per((g) => (g.temp == null ? "–" : `${fmt(g.temp)}°`)) : unread(hw.gpu_temp) ? notAvailable() : "",
             unread(hw.gpu_temp) ? st.gpu_note : "");
   spark("sp-temp", h.gpu_temp, 90);
+  const powerLimit = (n) => tr("metric.powerLimit", "of {n} W limit", {n: fmt(n)});
   setMetric("power", hw.gpu_power == null ? null : fmt(hw.gpu_power), "W",
-            multi ? per((g) => (g.power == null ? "–" : `${fmt(g.power)} W` +
-                                             (g.power_limit ? ` of ${fmt(g.power_limit)} W limit` : "")))
-                  : hw.gpu_power_limit ? `of ${fmt(hw.gpu_power_limit)} W limit` : unread(hw.gpu_power) ? "not available" : "",
+            multi ? per((g) => (g.power == null ? "–" : `${fmt(g.power)} W` + (g.power_limit ? ` ${powerLimit(g.power_limit)}` : "")))
+                  : hw.gpu_power_limit ? powerLimit(hw.gpu_power_limit) : unread(hw.gpu_power) ? notAvailable() : "",
             unread(hw.gpu_power) ? st.gpu_note : "");
   spark("sp-power", h.gpu_power, hw.gpu_power_limit);
   // each card trains its own link: with several cards the big number is the weakest card's and the line under it
@@ -693,46 +761,47 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const one = slow ? { gen: slow.gen, gen_max: slow.gen_max, width: slow.width, width_max: slow.width_max }
                    : { gen: hw.gpu_pcie_gen, gen_max: hw.gpu_pcie_gen_max, width: hw.gpu_pcie_width, width_max: hw.gpu_pcie_width_max };
   const gen = one.gen_max || one.gen;
-  const width = one.width ? `x${one.width}` + (one.width_max > one.width ? ` of x${one.width_max}` : "") : "";
+  const width = one.width ? `x${one.width}` + (one.width_max > one.width ? tr("metric.pcieOf", " of x{n}", {n: one.width_max}) : "") : "";
   const rx = hw.gpu_pcie_rx_mb == null ? ""
            : `${fmt(hw.gpu_pcie_rx_mb, hw.gpu_pcie_rx_mb < 10 ? 1 : 0)} MB/s`;
   setMetric("pcie", gen ? `Gen${gen}` : null, width,
-            multi ? `${per(link)}${rx ? ` · ${rx} total` : ""}`
-                  : rx === "" ? (unread(gen || null) ? "not available" : "") : `to GPU ${rx}` +
-                  (hw.gpu_pcie_gen && gen && hw.gpu_pcie_gen < gen ? ` · idle Gen${hw.gpu_pcie_gen}` : ""),
+            multi ? `${per(link)}${rx ? ` · ${rx} ${tr("metric.total", "total")}` : ""}`
+                  : rx === "" ? (unread(gen || null) ? notAvailable() : "") : `${tr("metric.toGpu", "to GPU")} ${rx}` +
+                  (hw.gpu_pcie_gen && gen && hw.gpu_pcie_gen < gen ? ` · ${tr("metric.idleGen", "idle Gen{n}", {n: hw.gpu_pcie_gen})}` : ""),
             unread(gen || null) ? st.gpu_note : "");
   spark("sp-pcie", h.gpu_pcie_rx_mb);
-  setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%", st.threads ? `${st.cores ? `${st.cores} cores · ` : ""}${st.threads} threads` : "");
+  setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%",
+            st.threads ? `${st.cores ? tr("metric.cores", "{n} cores · ", {n: st.cores}) : ""}${tr("metric.threads", "{n} threads", {n: st.threads})}` : "");
   spark("sp-cpu", h.cpu, 100);
   // power and temperature averages (#4968); after the cards block above so that block stays self-contained
   sampleHw(hw, !!live.state && live.state !== "idle" && live.state !== "unloaded", `${totals && totals.since}|${eng.model || ""}`);
 
   // the model card (#4968, from PR #4968 by noahark): which model this is (the name appears nowhere else on this tab) and the averages of
   // the server's own totals since it started. Tooltips are plain title= text, like the rest of this tab.
-  $("ml-model").title = "Which model this server runs. Apps ask for it by this exact name.";
+  $("ml-model").title = tr("modelCard.title", "Which model this server runs. Apps ask for it by this exact name.");
   $("mv-model").textContent = eng.model || "–";
   $("mv-model").title = eng.model || "";
-  $("ms-model").textContent = [eng.max_context ? `${ctxfmt(eng.max_context)} context` : null,
+  $("ms-model").textContent = [eng.max_context ? tr("modelCard.context", "{n} context", {n: ctxfmt(eng.max_context)}) : null,
                                eng.version ? `engine v${eng.version}` : null].filter(Boolean).join(" · ");
-  $("ms-model").title = "The context window this model runs with, and the engine's version.";
+  $("ms-model").title = tr("modelCard.contextTitle", "The context window this model runs with, and the engine's version.");
   const avg = [];
   if (totals && totals.requests) {
     const read = totals.prompt_tokens - totals.reused;
-    avg.push(["Decode avg", totals.decode_ms > 0 && totals.output_tokens ? `${fmt(totals.output_tokens / (totals.decode_ms / 1000), 1)} t/s` : "–",
-              "Average answer speed since the server started: answer tokens divided by the time spent writing them. Waiting in the queue and reading the prompt are not counted."]);
-    avg.push(["Prefill avg", totals.prompt_ms > 0 && read > 0 ? `${fmt(read / (totals.prompt_ms / 1000))} t/s` : "–",
-              "Average prompt speed since the server started, counting only the tokens that were really read. What came from the cache is left out."]);
-    avg.push(["Per request", `${fmt(totals.prompt_tokens / totals.requests)} in · ${fmt(totals.output_tokens / totals.requests, 1)} out`,
-              "The average prompt and answer length of one request."]);
-    avg.push(["Prompt reused", totals.prompt_tokens ? `${fmt((100 * totals.reused) / totals.prompt_tokens)}%` : "–",
-              "How much of each prompt came from the engine's cache instead of being read again. High means follow-ups are fast."]);
+    avg.push([tr("modelCard.decodeAvg", "Decode avg"), totals.decode_ms > 0 && totals.output_tokens ? `${fmt(totals.output_tokens / (totals.decode_ms / 1000), 1)} t/s` : "–",
+              tr("modelCard.decodeAvgTitle", "Average answer speed since the server started: answer tokens divided by the time spent writing them. Waiting in the queue and reading the prompt are not counted.")]);
+    avg.push([tr("modelCard.prefillAvg", "Prefill avg"), totals.prompt_ms > 0 && read > 0 ? `${fmt(read / (totals.prompt_ms / 1000))} t/s` : "–",
+              tr("modelCard.prefillAvgTitle", "Average prompt speed since the server started, counting only the tokens that were really read. What came from the cache is left out.")]);
+    avg.push([tr("modelCard.perRequest", "Per request"), `${fmt(totals.prompt_tokens / totals.requests)} ${tr("modelCard.in", "in")} · ${fmt(totals.output_tokens / totals.requests, 1)} ${tr("modelCard.out", "out")}`,
+              tr("modelCard.perRequestTitle", "The average prompt and answer length of one request.")]);
+    avg.push([tr("modelCard.reused", "Prompt reused"), totals.prompt_tokens ? `${fmt((100 * totals.reused) / totals.prompt_tokens)}%` : "–",
+              tr("modelCard.reusedTitle", "How much of each prompt came from the engine's cache instead of being read again. High means follow-ups are fast.")]);
     const t0 = new Date(totals.since * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
-    avg.push(["Since", `${t0} · ${fmt(totals.requests)} requests`,
-              "When this server began counting, and how many requests it has served. Loading or unloading the model does not reset it."]);
+    avg.push([tr("modelCard.since", "Since"), `${t0} · ${tr("modelCard.requests", "{n} requests", {n: fmt(totals.requests)})}`,
+              tr("modelCard.sinceTitle", "When this server began counting, and how many requests it has served. Loading or unloading the model does not reset it.")]);
   }
   $("model-facts").innerHTML = avg.length
     ? avg.map(([k, v, tip]) => `<span class="mf-k" title="${esc(tip)}">${esc(k)}</span><span class="mf-v">${esc(v)}</span>`).join("")
-    : `<span class="mf-k mf-k--wide">Averages start with the first request.</span>`;
+    : `<span class="mf-k mf-k--wide">${esc(tr("modelCard.none", "Averages start with the first request."))}</span>`;
 
   // context fill (#4636): the running request in its parts, else the last one
   renderContext(live, eng, last, on);
@@ -752,18 +821,19 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const anyHit = requests.some((r) => r.hit_rate != null);
   $("req-hit").hidden = !anyHit;
   if (!requests.length) {
-    body.innerHTML = `<tr><td colspan="${anyHit ? 9 : 8}" class="muted">No requests yet</td></tr>`;
+    body.innerHTML = `<tr><td colspan="${anyHit ? 9 : 8}" class="muted">${esc(tr("req.none", "No requests yet"))}</td></tr>`;
   } else {
-    const badge = {stop: ["", "Done"], length: ["", "Max tokens"], cancel: ["st-badge--queued", "Stopped"],
-                   disconnect: ["st-badge--queued", "Closed"], error: ["st-badge--error", "Error"],
-                   timeout: ["st-badge--queued", "Timeout"]};
+    const badge = {stop: ["", tr("req.done", "Done")], length: ["", tr("req.length", "Max tokens")],
+                   cancel: ["st-badge--queued", tr("req.stopped", "Stopped")],
+                   disconnect: ["st-badge--queued", tr("req.closed", "Closed")], error: ["st-badge--error", tr("req.error", "Error")],
+                   timeout: ["st-badge--queued", tr("req.timeout", "Timeout")]};
     body.innerHTML = requests.slice(0, reqShowAll ? requests.length : 12).map((r) => {
       const [cls, text] = badge[r.finish] || ["", r.finish || "–"];
       const t = new Date(r.time * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
-      const proj = r.projection == null ? "" : ` <span class="st-badge${r.projection ? " st-badge--reading" : ""}" title="experimental speed projection ${r.projection ? "on" : "off"}">${r.projection ? "ESP" : "stock"}</span>`;
+      const proj = r.projection == null ? "" : ` <span class="st-badge${r.projection ? " st-badge--reading" : ""}" title="${esc(tr("req.espTitle", "experimental speed projection {state}", {state: r.projection ? tr("on", "on") : tr("off", "off")}))}">${r.projection ? "ESP" : esc(tr("req.stock", "stock"))}</span>`;
       // #588: the VRAM share; the PCIe share (--pcie-frac) beside it when there is one
       const hit = r.hit_rate == null ? "–" : `${(r.hit_rate * 100).toFixed(1)}%` +
-        (r.pcie_share ? ` <span class="muted" title="routed experts the GPU read over PCIe (--pcie-frac) or another GPU computed">+${(r.pcie_share * 100).toFixed(1)}% PCIe</span>` : "");
+        (r.pcie_share ? ` <span class="muted" title="${esc(tr("req.pcieTitle", "routed experts the GPU read over PCIe (--pcie-frac) or another GPU computed"))}">+${(r.pcie_share * 100).toFixed(1)}% PCIe</span>` : "");
       // Reused tokens are not prefetched again. Match the Monitor's existing Prefill metric.
       const fresh = r.prompt_tokens == null ? null : Math.max(0, r.prompt_tokens - (r.reused || 0));
       const prefillRate = fresh > 0 && r.prompt_ms > 0 ? fresh / (r.prompt_ms / 1000) : null;
@@ -775,14 +845,14 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const all = $("req-all");
   kept = kept == null ? requests.length : kept;
   all.hidden = kept <= 12;
-  all.textContent = reqShowAll ? "Show fewer" : `Show all (${kept})`;
+  all.textContent = reqShowAll ? tr("req.showFewer", "Show fewer") : tr("req.showAll", "Show all ({n})", {n: kept});
   $("req-wrap").classList.toggle("all", reqShowAll);
   $("req-totals").textContent = renderTotals(totals);
 }
 
 function facts(el, rows) {
   el.innerHTML = rows.filter((r) => r[1] != null && r[1] !== "").map(([k, v, copy]) =>
-    `<dt>${esc(k)}</dt><dd>${copy ? `<code>${esc(v)}</code><button class="st-btn st-btn--icon" data-copy="${esc(v)}" aria-label="Copy">${icon("copy")}</button>` : esc(v)}</dd>`).join("");
+    `<dt>${esc(k)}</dt><dd>${copy ? `<code>${esc(v)}</code><button class="st-btn st-btn--icon" data-copy="${esc(v)}" aria-label="${esc(tr("chat.copy", "Copy"))}">${icon("copy")}</button>` : esc(v)}</dd>`).join("");
 }
 // INFO cvec=project:4-44[:singleL] | add:A-B | 0
 function projectionText(c) {
@@ -796,26 +866,27 @@ function projectionText(c) {
 function renderAbout(eng, hw, st) {
   const kv = {int8: "8-bit", q4_0: "4-bit (Hadamard-rotated)", fp16: "16-bit"}[eng.kv] || eng.kv;
   facts($("facts-engine"), [
-    ["Model", eng.model],
-    ["Engine", eng.version ? `v${eng.version}` : "built from source"],
-    ["Context", eng.max_context ? `${fmt(eng.max_context)} tokens` : null],
-    ["KV cache", kv ? `${kv}${eng.kv_resident ? `, streamed: ${fmt(eng.kv_resident)} positions per layer in VRAM, the rest in RAM` : ", all in VRAM"}` : null],
-    ["Experts in VRAM", eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} GB)` : null],
+    [tr("about.model", "Model"), eng.model],
+    [tr("about.engine", "Engine"), eng.version ? `v${eng.version}` : tr("about.engineBuilt", "built from source")],
+    [tr("about.context", "Context"), eng.max_context ? `${fmt(eng.max_context)} ${tr("about.tokens", "tokens")}` : null],
+    [tr("about.kv", "KV cache"), kv ? `${kv}${eng.kv_resident ? tr("about.kvStreamed", ", streamed: {n} positions per layer in VRAM, the rest in RAM", {n: fmt(eng.kv_resident)}) : tr("about.kvVram", ", all in VRAM")}` : null],
+    [tr("about.experts", "Experts in VRAM"), eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} GB)` : null],
     // #5080: the MTP line only when the MTP is the drafter (eng.drafting, strata_control/drafting.py engine_info; an engine too old to say had only the MTP)
-    ["Speculation", eng.spec && (eng.drafting == null || eng.drafting === "mtp") ? `MTP drafts up to ${Math.max(0, (eng.mtp_max || eng.spec) - 1)} tokens${eng.lookup ? ", prompt lookup on" : ""}` : null],
-    ["Images", eng.images ? "on" : "off"],
-    ["Experimental speed projection", projectionText(eng.cvec)],
+    [tr("about.speculation", "Speculation"), eng.spec ? tr("about.specDetail", "draft window of {n} tokens{lookup}",
+        {n: eng.mtp_max || eng.spec, lookup: eng.lookup ? tr("about.lookupOn", ", prompt lookup on") : ""}) : null],
+    [tr("about.images", "Images"), eng.images ? tr("on", "on") : tr("off", "off")],
+    [tr("about.projection", "Experimental speed projection"), projectionText(eng.cvec)],
   ]);
   facts($("facts-hw"), [
     // #5457: the server's reason for the readings it lacks is shown beside a named GPU too (a Mac always has a name)
-    ["GPU", st.gpu_name ? `${st.gpu_name}${hw.gpu_mem_total ? `, ${gb(hw.gpu_mem_total, 0)} GB` : ""}${st.gpu_note ? ` · ${st.gpu_note}` : ""}` : (st.gpu_note || "not readable (NVML)")],
-    ["CPU", st.cpu_name ? `${st.cpu_name}${st.threads ? `, ${st.threads} threads` : ""}` : null],
+    ["GPU", st.gpu_name ? `${st.gpu_name}${hw.gpu_mem_total ? `, ${gb(hw.gpu_mem_total, 0)} GB` : ""}${st.gpu_note ? ` · ${st.gpu_note}` : ""}` : (st.gpu_note || tr("about.gpuUnreadable", "not readable (NVML)"))],
+    ["CPU", st.cpu_name ? `${st.cpu_name}${st.threads ? tr("about.threads", ", {n} threads", {n: st.threads}) : ""}` : null],
     ["RAM", hw.ram_total ? `${gb(hw.ram_total, 0)} GB` : null],
   ]);
   const base = location.origin;
   facts($("facts-api"), [
     ["OpenAI base URL", `${base}/v1`, true],
-    ["Model name", eng.model, true],
+    [tr("about.modelName", "Model name"), eng.model, true],
   ]);
 }
 document.addEventListener("click", (e) => {
@@ -838,8 +909,8 @@ async function loadMcp() {
   clearTimeout(mcpRetry);                          // right after the start, servers may still be starting (npx downloads)
   if ((mcpInfo.servers || []).some((s) => s.status === "starting")) mcpRetry = setTimeout(loadMcp, 3000);
 }
-const MCP_STATE = {ready: ["st-badge--generating", "Connected"], starting: ["st-badge--reading", "Starting"],
-                   failed: ["st-badge--error", "Failed"], stopped: ["st-badge--queued", "Stopped"], idle: ["", "Waiting"]};
+const MCP_STATE = {ready: ["st-badge--generating", tr("mcp.connected", "Connected")], starting: ["st-badge--reading", tr("mcp.starting", "Starting")],
+                   failed: ["st-badge--error", tr("mcp.failed", "Failed")], stopped: ["st-badge--queued", tr("mcp.stopped", "Stopped")], idle: ["", tr("mcp.waiting", "Waiting")]};
 function renderMcp() {
   const servers = mcpInfo.servers || [];
   $("mcp-card").hidden = !servers.length;
@@ -916,14 +987,94 @@ $("cfg-save").addEventListener("click", async () => {
 });
 
 // ------------------------------------------------------------------ Markdown (escaped first, then formatted)
+// Inline runs on escaped text, so every construct that must not see the others (code, links, autolinks,
+// backslash escapes) is taken out to `keep` and put back after emphasis has been applied.
+const safeHref = (u) => /^(https?:|mailto:|#|\/|data:image\/)/i.test(String(u).trim());
 function inline(s) {
-  const codes = [];
-  s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
-  s = esc(s)
-    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*\w])\*([^*\n]+)\*(?![*\w])/g, "$1<em>$2</em>")
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code class="inline">${esc(codes[+i])}</code>`);
+  const keep = [];
+  const stash = (html) => { keep.push(html); return `\u0000${keep.length - 1}\u0000`; };
+  let t = esc(s);
+  t = t.replace(/`([^`\n]+)`/g, (_, c) => stash(`<code class="inline">${c}</code>`));
+  t = t.replace(/\\([-`*_{}[\]()#+.!&~|>])/g, (_, c) => stash(esc(c)));
+  t = t.replace(/!\[([^\]]*)\]\(\s*([^\s)]+)(?:\s+&quot;[^&]*&quot;)?\s*\)/g,
+                (_, alt, src) => stash(safeHref(src) ? `<img src="${src}" alt="${alt}" loading="lazy">`
+                                                     : `[${alt}](${src})`));
+  t = t.replace(/\[([^\]]+)\]\(\s*([^\s)]+)(?:\s+&quot;[^&]*&quot;)?\s*\)/g,
+                (all, text, href) => stash(safeHref(href) ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>` : all));
+  t = t.replace(/&lt;((?:https?:\/\/|mailto:)[^\s<>]+)&gt;/g, (_, u) => stash(`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`));
+  t = t.replace(/(^|[\s(（【])(https?:\/\/[^\s<>()\[\]{}"'，。；：！？、]+[^\s<>()\[\]{}"'.,;:!?，。；：！？、])/g,
+                (all, pre, u) => pre + stash(`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`));
+  t = t.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>")
+       .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "<strong>$2</strong>")
+       .replace(/(^|[^*\w])\*(?=\S)([^*\n]*\S)\*(?![*\w])/g, "$1<em>$2</em>")
+       .replace(/(^|[^_\w])_(?=\S)([^_\n]*\S)_(?![\w])/g, "$1<em>$2</em>")
+       .replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<del>$1</del>")
+       .replace(/==(?=\S)([\s\S]*?\S)==/g, "<mark>$1</mark>");
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => keep[+i]);
+}
+// A light syntax colouring for completed code blocks: comments, strings, numbers, keywords, function names.
+// An unknown language is left as it is; a half-written block is never coloured.
+const HL_FAMILY = (() => {
+  const map = {js: ["js","javascript","jsx","ts","typescript","tsx","mjs","cjs"],
+               py: ["py","python","ipython"],
+               rust: ["rs","rust"],
+               c: ["c","h","cpp","cc","cxx","c++","hpp","hh","cu","cuh","cuda"],
+               go: ["go"],
+               java: ["java","kt","kts","scala","cs","csharp","swift","m"],
+               sh: ["sh","bash","zsh","fish","ps1","psm1","bat","cmd"],
+               sql: ["sql"],
+               data: ["json","jsonl","yaml","yml","toml","ini","cfg","conf","env"],
+               html: ["html","htm","xml","svg","vue","svelte"],
+               css: ["css","scss","less"]};
+  const out = new Map();
+  for (const [fam, names] of Object.entries(map)) for (const n of names) out.set(n.toLowerCase(), fam);
+  return out;
+})();
+const HL_KEYWORDS = {
+  js: "async await break case catch class const continue debugger default delete do else export extends finally for from function get if import in instanceof interface let new of return set static super switch this throw try typeof var void while with yield enum implements public private protected type namespace readonly true false null undefined NaN",
+  py: "and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield True False None self cls",
+  rust: "as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self Self static struct trait type unsafe use where while true false Some None Ok Err Vec String",
+  c: "auto break case char const continue default do double else enum extern float for goto inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false nullptr NULL new delete class template typename public private protected namespace using operator this virtual override final",
+  go: "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var nil true iota string int int64 float64 byte rune error fmt",
+  java: "abstract boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static super switch synchronized this throw throws transient try void volatile while var record sealed true false null",
+  sh: "if then else elif fi for while until do done case esac function in select time return break continue export local readonly declare set source alias echo printf cd pushd popd exit sudo test Get-Set Write-",
+  sql: "select from where insert into values update set delete create drop alter table add column primary key foreign references join left right inner outer full cross on group by order having limit offset union all distinct as begin end commit rollback savepoint grant revoke index view with like between is not null and or count sum avg min max case when then else end",
+  data: "true false null",
+};
+const HL_COMMENT = {
+  js: "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+  c: "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+  rust: "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+  go: "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+  java: "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+  py: "\#[^\\n]*",
+  sh: "\#[^\\n]*",
+  sql: "--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+  html: "\\<!--[\\s\\S]*?--\\>",
+  css: "\\/\\*[\\s\\S]*?\\*\\/",
+};
+function hl(code, lang) {
+  const fam = HL_FAMILY.get(String(lang || "").toLowerCase());
+  if (!fam) return esc(code);
+  const words = (HL_KEYWORDS[fam] || "").split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const parts = [];
+  if (HL_COMMENT[fam]) parts.push(`(?<c>${HL_COMMENT[fam]})`);
+  parts.push('(?<s>"(?:[^"\\\\\\n]|\\\\.)*"|\'(?:[^\'\\\\\\n]|\\\\.)*\'|`(?:[^`\\\\\\n]|\\\\.)*`)');
+  if (fam === "html") parts.push('(?<t><\\/?[A-Za-z][\\w:.-]*|\\/?>)');
+  if (words.length) parts.push(`(?<k>\\b(?:${words.join("|")})\\b)`);
+  parts.push('(?<n>\\b\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b|\\b0[xXbB][0-9a-fA-F_]+\\b)');
+  parts.push('(?<f>\\b[A-Za-z_$][\\w$]*(?=\\s*\\())');
+  const re = new RegExp(parts.join("|"), "g");
+  const CLASS_ORDER = ["c", "s", "t", "k", "n", "f"];
+  let out = "", last = 0, m;
+  while ((m = re.exec(code))) {
+    if (m.index > last) out += esc(code.slice(last, m.index));
+    const kind = CLASS_ORDER.find((g) => m.groups && m.groups[g] != null);
+    out += kind ? `<span class="tk-${kind}">${esc(m[0])}</span>` : esc(m[0]);
+    last = m.index + m[0].length;
+    if (!m[0].length) re.lastIndex++;                                // never stall on an empty match
+  }
+  return out + esc(code.slice(last));
 }
 // An ```svg or ```html block that is complete gets a Preview button (serve/web/preview.js): the block's own code in a sandboxed
 // frame, built when it is first opened and again when the theme changes. The state lives on the box (data-preview), so it
@@ -954,54 +1105,123 @@ function codeBlock(lang, code, complete) {
     (ok ? `<button class="st-btn st-btn--icon" data-preview-toggle data-preview-label="${esc(label)}" aria-label="${esc(label)}" title="${esc(label)}" aria-pressed="false">${icon("image")}</button>` : "") +
     `<button class="st-btn st-btn--icon" data-code-copy aria-label="${esc(tr("code.copy", "Copy code"))}">${icon("copy")}</button></span></div>`;
   const prev = ok ? `<div class="st-code__preview"><iframe sandbox="" title="${esc(kind === "svg" ? tr("preview.titleSvg", "Picture preview") : tr("preview.titlePage", "Page preview"))}" data-lang="${esc(lang)}"></iframe></div>` : "";
-  return `<div class="st-code">${head}<pre><code>${esc(code)}</code></pre>${prev}</div>`;
+  return `<div class="st-code">${head}<pre><code>${hl(code, lang)}</code></pre>${prev}</div>`;
 }
-function blocks(text) {
-  const out = [], lines = text.split("\n");
-  let para = [], list = null;
-  const flushPara = () => { if (para.length) out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; };
-  const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join("")}</${list.tag}>`); list = null; };
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
-    let m;
-    if (!l.trim()) { flushPara(); flushList(); continue; }
-    if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { flushPara(); flushList(); out.push(`<${m[1].length <= 2 ? "h3" : "h4"}>${inline(m[2])}</${m[1].length <= 2 ? "h3" : "h4"}>`); continue; }
-    if (/^\s*([-*_])\s*\1\s*\1[\s\1]*$/.test(l)) { flushPara(); flushList(); out.push("<hr>"); continue; }
-    if ((m = l.match(/^>\s?(.*)$/))) { flushPara(); flushList(); out.push(`<blockquote>${inline(m[1])}</blockquote>`); continue; }
-    if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-      flushPara(); flushList();
-      const cells = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
-      let html = `<table><thead><tr>${cells(l).map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>`;
-      i += 2;
-      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) html += `<tr>${cells(lines[i++]).map((c) => `<td>${c}</td>`).join("")}</tr>`;
-      i--;
-      out.push(html + "</tbody></table>");
-      continue;
-    }
-    if ((m = l.match(/^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/))) {
-      flushPara();
-      const tag = m[1] ? "ol" : "ul";
-      if (!list || list.tag !== tag) { flushList(); list = {tag, items: []}; }
-      list.items.push(m[2]);
-      continue;
-    }
-    if (list && /^\s{2,}\S/.test(l)) { list.items[list.items.length - 1] += " " + l.trim(); continue; }
-    flushList();
-    para.push(l);
+// Blocks: headings (h1-h6), thematic breaks, blockquotes, ordered/unordered lists with nesting and
+// task items, tables with alignment, and paragraphs. Fenced code is taken out by markdown() first.
+const RE_LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+const RE_HEAD = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const RE_HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const RE_QUOTE = /^ {0,3}>\s?(.*)$/;
+const indentOf = (l) => String(l).match(/^\s*/)[0].replace(/\t/g, "  ").length;
+const isBlockStart = (l) => RE_LIST.test(l) || RE_HEAD.test(l) || RE_HR.test(l) || RE_QUOTE.test(l);
+// a table row split at the pipes that are not escaped
+function rowCells(row) {
+  const s = String(row).trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells = [];
+  let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
+    if (s[i] === "|") { cells.push(cur); cur = ""; continue; }
+    cur += s[i];
   }
-  flushPara(); flushList();
+  cells.push(cur);
+  return cells.map((c) => c.trim());
+}
+const looksLikeRow = (l) => /^\s*\|.*\|/.test(l) || (String(l).includes("|") && String(l).trim());
+const isTableAt = (lines, i) => i + 1 < lines.length && looksLikeRow(lines[i]) &&
+  /^[\s|:-]+$/.test(lines[i + 1]) && (lines[i + 1].includes("|") || lines[i].includes("|")) &&
+  rowCells(lines[i + 1]).length >= 1 && rowCells(lines[i + 1]).every((c) => /^:?-{1,}:?$/.test(c));
+function readTable(lines, i) {
+  const head = rowCells(lines[i]);
+  const align = rowCells(lines[i + 1]).map((c) => (/^:(.*):$/.test(c) ? "center" : /:$/.test(c) ? "right" : ""));
+  let html = `<table><thead><tr>${head.map((c, k) => `<th${align[k] ? ` class="al-${align[k]}"` : ""}>${inline(c)}</th>`).join("")}</tr></thead><tbody>`;
+  i += 2;
+  while (i < lines.length && looksLikeRow(lines[i]) && lines[i].trim() && !RE_HEAD.test(lines[i])) {
+    const cells = rowCells(lines[i]);
+    html += `<tr>${head.map((_, k) => `<td${align[k] ? ` class="al-${align[k]}"` : ""}>${inline(cells[k] || "")}</td>`).join("")}</tr>`;
+    i++;
+  }
+  return {html: html + "</tbody></table>", next: i};
+}
+function readList(lines, i) {
+  const base = indentOf(lines[i]);
+  const first = lines[i].match(RE_LIST);
+  const ordered = /\d/.test(first[2]);
+  const start = ordered ? parseInt(String(first[2]).replace(/[.)]/g, ""), 10) || 1 : 1;
+  const items = [];
+  const pushItem = (text) => {
+    const task = text.match(/^\[([ xX])\]\s+([\s\S]*)$/);
+    items.push(task ? {text: task[2], checked: task[1] !== " ", children: []} : {text, checked: null, children: []});
+  };
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) {
+      const nx = lines[i + 1];
+      if (nx && nx.trim() && (RE_LIST.test(nx) && indentOf(nx) >= base || indentOf(nx) > base)) { i++; continue; }
+      break;
+    }
+    const ind = indentOf(l);
+    const m = l.match(RE_LIST);
+    if (m && ind === base) {
+      if (/\d/.test(m[2]) !== ordered) break;                     // another list type ends this one
+      pushItem(m[3]); i++; continue;
+    }
+    if (m && ind > base && items.length) { const sub = readList(lines, i); items[items.length - 1].children.push(sub.html); i = sub.next; continue; }
+    if (!m && items.length && ind > base) { items[items.length - 1].text += " " + l.trim(); i++; continue; }   // lazy continuation
+    if (!m && items.length && ind === base && !isBlockStart(l)) { items[items.length - 1].text += " " + l.trim(); i++; continue; }
+    break;
+  }
+  const lis = items.map((it) => {
+    const body = `${inline(it.text)}${it.children.join("")}`;
+    return it.checked === null ? `<li>${body}</li>`
+         : `<li class="task"><input type="checkbox"${it.checked ? " checked" : ""} disabled aria-hidden="true">${body}</li>`;
+  }).join("");
+  const tag = ordered ? "ol" : "ul";
+  return {html: `<${tag}${ordered && start !== 1 ? ` start="${start}"` : ""}>${lis}</${tag}>`, next: i};
+}
+function blockLines(lines) {
+  const out = [];
+  const para = [];
+  const flush = () => { if (para.length) { out.push(`<p>${para.map(inline).join("<br>")}</p>`); para.length = 0; } };
+  let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) { flush(); i++; continue; }
+    let m;
+    if ((m = l.match(RE_HEAD))) { flush(); const n = m[1].length; out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue; }
+    if (RE_HR.test(l)) { flush(); out.push("<hr>"); i++; continue; }
+    if ((m = l.match(RE_QUOTE))) {
+      flush();
+      const buf = [];
+      while (i < lines.length) {
+        const q = String(lines[i]).match(RE_QUOTE);
+        if (q) { buf.push(q[1]); i++; continue; }
+        if (buf.length && lines[i].trim() && !isBlockStart(lines[i])) { buf.push(lines[i].trim()); i++; continue; }  // lazy quote
+        break;
+      }
+      out.push(`<blockquote>${blockLines(buf)}</blockquote>`);
+      continue;
+    }
+    if (isTableAt(lines, i)) { flush(); const t = readTable(lines, i); out.push(t.html); i = t.next; continue; }
+    if (RE_LIST.test(l)) { flush(); const r = readList(lines, i); out.push(r.html); i = r.next; continue; }
+    para.push(l); i++;
+  }
+  flush();
   return out.join("");
 }
+function blocks(text) { return blockLines(String(text).split("\n")); }
 function markdown(text) {
-  let html = "", rest = text;
+  let html = "", rest = String(text);
   for (;;) {
-    const m = rest.match(/(^|\n)```([^\n`]*)\n/);
+    const m = rest.match(/(^|\n)( {0,3})(`{3,}|~{3,})([^\n`]*)\n/);
     if (!m) { html += blocks(rest); break; }
-    html += blocks(rest.slice(0, m.index));
+    html += blocks(rest.slice(0, m.index + m[1].length));
     rest = rest.slice(m.index + m[0].length);
-    const end = rest.match(/(^|\n)```[ \t]*(\n|$)/);
-    if (!end) { html += codeBlock(m[2].trim(), rest, false); break; }  // still streaming: no preview of a half-written block
-    html += codeBlock(m[2].trim(), rest.slice(0, end.index), true);
+    const marker = m[3][0] === "`" ? "`" : "~", len = m[3].length, lang = (m[4] || "").trim();
+    const end = rest.match(new RegExp("^ {0,3}" + marker + "{" + len + ",}[ \\t]*(?:\\n|$)", "m"));
+    if (!end) { html += codeBlock(lang, rest, false); break; }      // still streaming: no preview of a half-written block
+    html += codeBlock(lang, rest.slice(0, end.index), true);
     rest = rest.slice(end.index + end[0].length);
   }
   return html;
@@ -1012,8 +1232,8 @@ function markdown(text) {
 // fields: the server picks the card's set for the request's thinking state (thinking 1.0 / 0.95 / 20, not thinking
 // 0.7 / 0.8 / 20 with a presence penalty). Before 0.1.45 the page sent 0.6 itself; a stored 0.6 with the other two
 // values untouched counts as "not set" too.
-const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: false,
-                  chatList: false, chatEdit: false, whileBusy: "wait"};
+const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: true,
+                  chatList: true, chatEdit: true, whileBusy: "wait"};
 const OLD_DEFAULT_TEMPERATURE = 0.6;
 function samplingUntouched(s) {
   const t = +s.temperature;
@@ -1021,6 +1241,22 @@ function samplingUntouched(s) {
 }
 let settings = {...DEFAULTS, ...store.get("sampling", {})};
 if (samplingUntouched(settings)) settings.temperature = DEFAULTS.temperature;
+// 0.2.1 turns the saved-chats list and the edit actions on for everyone once: they are the
+// baseline of this page now, and a reader who wants the single-chat page can still switch them off.
+const UI_REV = 4;
+if ((store.get("uiRev", 0) || 0) < 2) {
+  settings.chatList = true;
+  settings.chatEdit = true;
+  store.set("sampling", settings);
+}
+if ((store.get("uiRev", 0) || 0) < 3) {
+  store.set("lang", DEFAULT_LANG);            // the page's language is Chinese unless the reader changes it
+}
+if ((store.get("uiRev", 0) || 0) < 4) {
+  settings.math = true;                      // answers carry LaTeX: equations are drawn, offline
+  store.set("sampling", settings);
+  store.set("uiRev", UI_REV);
+}
 let messages = store.get("chat", []);   // the open chat's messages (chats-ui.js: with the saved-chats list on, also that chat's own)
 let attachments = [];                 // {name, url}
 let busy = null;                      // {controller, msg, cut, cutAfterTool}
@@ -1068,12 +1304,17 @@ function msgEl(m, i) {
       `<div class="st-bubble"></div><div class="st-msg__meta"><span class="meta-text"></span>` +
       `<button class="st-btn st-btn--secondary msg-finish" type="button" data-msg-finish hidden ` +
       `title="${esc(tr("chat.finishFromThinkingTitle", "Write an answer from what the model worked out before you stopped it. It doesn't think any further."))}">` +
-      `${esc(tr("chat.finishFromThinking", "Answer from this thinking"))}</button>` +
-      `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(tr("chat.copyAnswer", "Copy the answer"))}" title="${esc(tr("chat.copy", "Copy"))}">${icon("copy")}</button></div>`;
-    updateAssistant(el, m, false);
+      `${esc(tr("chat.finishFromThinking", "Answer from this thinking"))}</button></div>`;
+    // the thinking text is followed while it streams, and left alone once the reader scrolls it by hand
+    const thinkBody = el.querySelector(".thinking");
+    thinkBody.addEventListener("scroll", () => {
+      const atBottom = thinkBody.scrollHeight - thinkBody.scrollTop - thinkBody.clientHeight < 24;
+      thinkBody.dataset.userScrolled = atBottom ? "" : "1";
+    }, {passive: true});
   }
-  const actions = msgActions(m, i);                 // edit / regenerate / rewind (chats-ui.js), when switched on
+  const actions = msgActions(m, i);                 // copy always; edit / regenerate / rewind when switched on
   if (actions) el.appendChild(actions);
+  if (m.role !== "user") updateAssistant(el, m, false);
   return el;
 }
 // One MCP tool call in the answer: a compact block (name, state, a one-line preview) that opens to the arguments and
@@ -1170,8 +1411,10 @@ function updateAssistant(el, m, streaming) {
     el.querySelector(".think-title").textContent = thinkingNow ? tr("think.now", "Thinking…") :
       m.thinkSecs != null ? tr("think.for", "Thought for {s} s", {s: fmt(m.thinkSecs, 1)}) : tr("think.done", "Thoughts");
     const body = el.querySelector(".thinking");
-    if (det.open || thinkingNow) body.textContent = m.reasoning;
-    else body.dataset.pending = "1";
+    if (det.open || thinkingNow) {
+      body.textContent = m.reasoning;
+      if (thinkingNow && (det.open || settings.show) && !body.dataset.userScrolled) body.scrollTop = body.scrollHeight;
+    } else body.dataset.pending = "1";
     // open while it streams (if wanted), closed once the answer starts - unless the user toggled it themselves
     if (thinkingNow && settings.show && !det.dataset.touched && !det.open) { det._auto = true; det.open = true; }
     if (!thinkingNow && det.open && !det.dataset.touched) { det._auto = true; det.open = false; }
@@ -1181,7 +1424,7 @@ function updateAssistant(el, m, streaming) {
     bubble.innerHTML = `<div class="msg-error"></div>`;
     bubble.firstChild.textContent = m.error;
   } else if (!m.text && streaming && !(m.tools && m.tools.length)) {
-    bubble.innerHTML = m.reasoning ? `<span class="muted cursor">Writing</span>` : `<span class="cursor"></span>`;
+    bubble.innerHTML = m.reasoning ? `<span class="muted cursor">${esc(tr("chat.writing", "Writing"))}</span>` : `<span class="cursor"></span>`;
   } else {
     bubble.innerHTML = answerHtml(m);
     hydrateToolImages(bubble);
@@ -1189,9 +1432,45 @@ function updateAssistant(el, m, streaming) {
     if (streaming) bubble.classList.add("cursor"); else bubble.classList.remove("cursor");
   }
   el.querySelector(".meta-text").textContent = m.meta || (streaming ? "" : m.stopped ? tr("chat.stopped", "Stopped") : "");
-  el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
+  el.querySelectorAll("[data-msg-copy]").forEach((b) => { b.hidden = streaming || !m.text; b.disabled = streaming || !m.text; });
   const finish = el.querySelector("[data-msg-finish]");
   if (finish) finish.hidden = streaming || !canFinishFromThinking(m);
+}
+function currentTitle() {
+  return H.chatTitle(chat || {title: "", messages}, tr("chat.untitled", "New chat"));
+}
+function renderChatHead() {
+  const title = $("chat-title"), sub = $("chat-sub");
+  if (title) title.textContent = currentTitle();
+  if (sub) {
+    const ctx = (lastMetrics && lastMetrics.engine && lastMetrics.engine.max_context) || healthContext();
+    sub.textContent = [health.model || "Strata", ctx ? tr("chat.subContext", "{n} context", {n: ctxfmt(ctx)}) : null,
+                       tr("chat.subLocal", "local")].filter(Boolean).join(" · ");
+  }
+}
+function renderContextChip(live, eng, last) {
+  const el = $("chat-ctx");
+  if (!el) return;
+  let used = 0;
+  if (live && (live.state === "reading" || live.state === "generating")) used = (live.prompt_tokens || 0) + (live.generated || 0);
+  else if (last) used = (last.prompt_tokens || 0) + (last.output_tokens || 0);
+  const ctx = (eng && eng.max_context) || healthContext();
+  el.textContent = used && ctx ? `ctx ${kfmt(used)} / ${ctxfmt(ctx)}` : "ctx –";
+  el.title = ctx ? tr("chat.ctxTitle", "{used} of {ctx} tokens in this conversation, as the server counted them.", {used: fmt(used), ctx: fmt(ctx)}) : "";
+}
+function renderComposerLive(live) {
+  const el = $("composer-live");
+  if (!el) return;
+  const state = live && live.state;
+  if (state === "reading") {
+    el.hidden = false;
+    el.textContent = live.prompt_total ? `${kfmt(live.prompt_read || 0)} / ${kfmt(live.prompt_total)} tok` : tr("composer.reading", "reading…");
+  } else if (state === "generating") {
+    el.hidden = false;
+    el.textContent = `${kfmt(live.generated || 0)} tok · ${fmt(live.tok_s, 1)} t/s`;
+  } else {
+    el.hidden = true;
+  }
 }
 function renderChat() {
   const chat = $("chat");
@@ -1201,6 +1480,7 @@ function renderChat() {
   renderSidebar();
   renderParent();
   renderUndoBar();
+  renderChatHead();
   scrollDown(true);
 }
 // Follow the answer while the reader has not left (#4014). Asking "am I within 120 px of the bottom?" on every frame pulled
@@ -1214,10 +1494,17 @@ function followAfterScroll(distance, wasFollowing, msSinceInput) {
   if (msSinceInput <= INPUT_WINDOW_MS || distance > FAR_AWAY) return false;
   return wasFollowing;
 }
+function updateScrollBtn() {
+  const s = $("chat-scroll"), b = $("scroll-bottom");
+  if (!s || !b) return;
+  const away = s.scrollHeight - s.scrollTop - s.clientHeight;
+  b.hidden = stickToBottom || away < 240;
+}
 function scrollDown(force) {
   const s = $("chat-scroll");
   if (force) stickToBottom = true;
   if (stickToBottom) s.scrollTop = s.scrollHeight;
+  updateScrollBtn();
 }
 (function watchReader() {
   const s = $("chat-scroll");
@@ -1231,8 +1518,10 @@ function scrollDown(force) {
   });
   s.addEventListener("scroll", () => {
     stickToBottom = followAfterScroll(s.scrollHeight - s.scrollTop - s.clientHeight, stickToBottom, Date.now() - lastReaderInput);
+    updateScrollBtn();
   }, {passive: true});
 })();
+$("scroll-bottom").onclick = () => { scrollDown(true); $("input").focus(); };
 
 $("chat").addEventListener("click", (e) => {
   const cc = e.target.closest("[data-code-copy]");
@@ -1582,7 +1871,7 @@ $("new-btn").onclick = () => {
     messages = backup; saveChat(); renderChat();
   }});
 };
-$("export-btn").onclick = () => {
+function exportChat() {
   if (!messages.length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
   const tools = (m) => (m.tools || []).filter((t) => t.result != null).map((t) =>
     `<details><summary>Tool ${t.server ? `${t.server} / ` : ""}${t.tool || t.name}${t.ok ? "" : " (error)"}</summary>\n\n` +
@@ -1594,7 +1883,9 @@ $("export-btn").onclick = () => {
   a.download = `strata-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-};
+}
+$("export-btn").onclick = exportChat;
+$("chat-export").onclick = exportChat;
 
 // pictures and text files: the attach button, dropping them on the chat, or pasting a picture (issue #30)
 const TEXT_EXT = /\.(txt|md|markdown|rst|tex|py|pyi|ipynb|js|mjs|cjs|ts|tsx|jsx|vue|svelte|json|jsonl|csv|tsv|log|ya?ml|toml|ini|cfg|conf|env|xml|html?|css|scss|less|c|cc|cpp|cxx|h|hh|hpp|cu|cuh|rs|go|java|kt|kts|swift|rb|php|pl|lua|r|jl|scala|sql|sh|bash|zsh|fish|ps1|psm1|bat|cmd|diff|patch|gradle|cmake|mk|dockerfile|gitignore|proto|graphql)$/i;
@@ -1832,9 +2123,37 @@ $("lang").onchange = async () => {
   showLanguage();
 };
 
+// ------------------------------------------------------------------ shortcuts
+// Ctrl/Cmd+K searches the chats, Ctrl/Cmd+Shift+O starts one, Ctrl/Cmd+/ opens Chat settings,
+// Escape closes what is open or stops the answer.
+window.addEventListener("keydown", (e) => {
+  const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+  if (mod && !e.shiftKey && key === "k") {
+    e.preventDefault();
+    if (listOn) { setSidebar(true, true); $("sidebar-search").focus(); $("sidebar-search").select(); }
+    else $("input").focus();
+    return;
+  }
+  if (mod && e.shiftKey && key === "o") {
+    e.preventDefault();
+    if (listOn) startChat(); else $("new-btn").click();
+    return;
+  }
+  if (mod && key === "/") {
+    e.preventDefault();
+    openDrawer(true);
+    return;
+  }
+  if (e.key === "Escape") {
+    if ($("drawer").dataset.open === "true") { openDrawer(false); return; }
+    if (panel) { closePanel(); return; }
+    if (busy) { busy.controller.abort(); return; }
+  }
+});
+
 // ------------------------------------------------------------------ start
 async function start() {
-  await StrataI18n.setLanguage(urlLang || store.get("lang", "en"));
+  await StrataI18n.setLanguage(urlLang || store.get("lang", DEFAULT_LANG));
   $("lang").value = StrataI18n.lang;
   renderEmptyChat();
   initChats();
