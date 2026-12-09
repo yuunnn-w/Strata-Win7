@@ -4,6 +4,7 @@ pub mod api;
 pub mod config;
 pub mod engine;
 pub mod generation;
+pub mod hardware;
 pub mod inference;
 pub mod routes;
 pub mod state;

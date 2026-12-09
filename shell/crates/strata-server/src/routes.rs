@@ -136,8 +136,15 @@ async fn settings_get() -> Json<serde_json::Value> {
     Json(json!({"shared": false}))
 }
 
-async fn settings_post(Json(_body): Json<serde_json::Value>) -> Json<serde_json::Value> {
-    Json(json!({"shared": false}))
+async fn settings_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(_body): Json<serde_json::Value>,
+) -> Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
+    Json(json!({"shared": false})).into_response()
 }
 
 async fn mcp() -> Json<serde_json::Value> {
@@ -189,7 +196,10 @@ async fn props(State(state): State<Arc<AppState>>) -> Json<PropsResponse> {
     })
 }
 
-async fn status(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
     let mut engine = engine_health(&state);
     engine.last_error = state.engine.last_error().await;
     let loaded = engine.ready;
@@ -207,6 +217,7 @@ async fn status(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
         },
         "metrics": metrics_snapshot(&state),
     }))
+    .into_response()
 }
 
 fn metrics_snapshot(state: &AppState) -> MetricsSnapshot {
@@ -232,7 +243,14 @@ fn metrics_snapshot(state: &AppState) -> MetricsSnapshot {
     }
 }
 
-async fn metrics(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+async fn metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
+    Json(metrics_body(&state).await).into_response()
+}
+
+async fn metrics_body(state: &AppState) -> serde_json::Value {
     let m = metrics_snapshot(&state);
     let loaded = state.engine.state() == crate::engine::EngineState::Ready;
     let active = state.metrics.active.load(Ordering::Relaxed);
@@ -253,7 +271,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> 
             })
         })
         .collect();
-    Json(json!({
+    json!({
         "time": now_unix(),
         "engine": {
             "model": state.settings.model_name,
@@ -271,6 +289,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> 
         },
         "requests": requests,
         "totals": {
+            "since": state.since_epoch(),
             "requests": m.requests_total,
             "prompt_tokens": m.prompt_tokens,
             "reused": m.cached_tokens,
@@ -278,15 +297,18 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> 
             "prompt_ms": m.prefill_ms,
             "decode_ms": m.decode_ms,
         },
-        "hardware": {},
-        "hardware_static": {},
-        "history": {"tok_s": []},
+        "hardware": state.hardware.latest(),
+        "hardware_static": state.hardware.static_info(),
+        "history": state.hardware.history_json(),
         "conversation_cache": {"enabled": false},
         "metrics": m,
-    }))
+    })
 }
 
-async fn prometheus(State(state): State<Arc<AppState>>) -> axum::response::Response {
+async fn prometheus(State(state): State<Arc<AppState>>, headers: HeaderMap) -> axum::response::Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
     let m = metrics_snapshot(&state);
     let loaded = state.engine.state() == crate::engine::EngineState::Ready;
     let active = state.metrics.active.load(Ordering::Relaxed);
@@ -331,7 +353,10 @@ strata:model_loaded {}
         .into_response()
 }
 
-async fn slots(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+async fn slots(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
     let loaded = state.engine.state() == crate::engine::EngineState::Ready;
     let active = state.metrics.active.load(Ordering::Relaxed);
     let log = state.requests.lock().await;
@@ -342,6 +367,7 @@ async fn slots(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
         "is_processing": loaded && active > 0,
         "n_prompt_tokens": prompt,
     }]))
+    .into_response()
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -350,6 +376,14 @@ struct RequestsQuery {
     limit: Option<usize>,
     #[serde(default)]
     id: Option<String>,
+}
+
+fn record_state(state: &str) -> &str {
+    // Upstream's monitor treats everything except these three as still running.
+    match state {
+        "done" => "completed",
+        other => other,
+    }
 }
 
 fn record_json(r: &crate::state::RequestRecord) -> serde_json::Value {
@@ -362,7 +396,7 @@ fn record_json(r: &crate::state::RequestRecord) -> serde_json::Value {
         "id": r.id,
         "path": r.endpoint,
         "model": r.model,
-        "state": r.state,
+        "state": record_state(&r.state),
         "stream": r.stream,
         "started_at": r.started,
         "wallclock_s": wall,
@@ -374,7 +408,14 @@ fn record_json(r: &crate::state::RequestRecord) -> serde_json::Value {
             "completion_tokens": r.completion_tokens,
             "total_tokens": r.prompt_tokens + r.completion_tokens,
         },
-        "timings": {"predicted_per_second": r.tok_s, "prompt_per_second": if r.prompt_ms > 0.0 { r.prompt_tokens as f64 * 1000.0 / r.prompt_ms } else { 0.0 }},
+        "timings": {
+            "predicted_n": r.completion_tokens,
+            "predicted_ms": r.decode_ms,
+            "predicted_per_second": r.tok_s,
+            "prompt_n": r.prompt_tokens,
+            "prompt_ms": r.prompt_ms,
+            "prompt_per_second": if r.prompt_ms > 0.0 { r.prompt_tokens as f64 * 1000.0 / r.prompt_ms } else { 0.0 },
+        },
         "response_format": "text",
         "finish_reason": r.finish,
         "error": r.error.as_ref().map(|m| json!({"message": m})),
@@ -384,14 +425,21 @@ fn record_json(r: &crate::state::RequestRecord) -> serde_json::Value {
     })
 }
 
-async fn requests(State(state): State<Arc<AppState>>, Query(q): Query<RequestsQuery>) -> Json<serde_json::Value> {
+async fn requests(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<RequestsQuery>,
+) -> Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
     let limit = q.limit.unwrap_or(state.settings.request_log).min(1000);
     let log = state.requests.lock().await;
     if let Some(id) = q.id {
         if let Some(r) = log.iter().find(|r| r.id == id) {
-            return Json(record_json(r));
+            return Json(record_json(r)).into_response();
         }
-        return Json(json!({"error": {"message": "no such request"}}));
+        return Json(json!({"error": {"message": "no such request"}})).into_response();
     }
     let loaded = state.engine.state() == crate::engine::EngineState::Ready;
     Json(json!({
@@ -399,18 +447,25 @@ async fn requests(State(state): State<Arc<AppState>>, Query(q): Query<RequestsQu
         "auto_load": true,
         "requests": log.iter().take(limit).map(record_json).collect::<Vec<_>>(),
     }))
+    .into_response()
 }
 
-async fn load(State(state): State<Arc<AppState>>) -> Response {
+async fn load(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
     match state.engine.load().await {
         Ok(()) => Json(json!({"status": "loaded", "context": state.settings.ctx})).into_response(),
         Err(e) => err(StatusCode::SERVICE_UNAVAILABLE, "engine_unavailable", e.to_string(), None),
     }
 }
 
-async fn unload(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+async fn unload(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = authorize(&state, &headers) {
+        return r;
+    }
     state.engine.unload().await;
-    Json(json!({"status": "unloaded"}))
+    Json(json!({"status": "unloaded"})).into_response()
 }
 
 fn model_allowed(state: &AppState, model: Option<&str>) -> bool {
@@ -450,6 +505,46 @@ fn sampling_from_chat(req: &ChatRequest) -> Sampling {
         },
         allowed_ids: None,
     }
+}
+
+/// One `<|image_pad|>` right after `<|vision_start|>` becomes `n` pads, where `n` is what the
+/// encoder produced for that picture.  Any other `<|image_pad|>` is literal text.  Mirrors the
+/// upstream server, so the engine's row count and the prompt agree.
+fn expand_image_pads(
+    tokenizer: &strata_tokenizer::Tokenizer,
+    ids: Vec<u32>,
+    counts: &[u32],
+) -> Result<Vec<u32>, String> {
+    let pad = tokenizer
+        .id_of("<|image_pad|>")
+        .ok_or_else(|| "the tokenizer has no <|image_pad|> token".to_string())?;
+    let start = tokenizer
+        .id_of("<|vision_start|>")
+        .ok_or_else(|| "the tokenizer has no <|vision_start|> token".to_string())?;
+    let literal = tokenizer.encode_data("<|image_pad|>");
+    let mut out = Vec::with_capacity(ids.len());
+    let mut k = 0usize;
+    for (j, &t) in ids.iter().enumerate() {
+        if t == pad && j > 0 && ids[j - 1] == start {
+            if k == counts.len() {
+                return Err("the prompt and its images do not match".into());
+            }
+            out.extend(std::iter::repeat_n(pad, counts[k] as usize));
+            k += 1;
+        } else if t == pad {
+            out.extend_from_slice(&literal);
+        } else {
+            out.push(t);
+        }
+    }
+    if k != counts.len() {
+        return Err(format!(
+            "{} image placeholder(s) for {} image(s)",
+            k,
+            counts.len()
+        ));
+    }
+    Ok(out)
 }
 
 fn encode_prompt(
@@ -518,29 +613,14 @@ async fn chat_completions(
         reasoning_effort: req.reasoning_effort.clone(),
         preserve_thinking: req.preserve_thinking,
     };
-    let (ids, prompt_text) = match encode_prompt(&tokenizer, &req.messages, tools, &options) {
+    let (mut ids, prompt_text) = match encode_prompt(&tokenizer, &req.messages, tools, &options) {
         Ok(v) => v,
         Err(e) => return err(StatusCode::BAD_REQUEST, "invalid_request_error", e.to_string(), None),
     };
-    let prompt_len = ids.len() as u32;
-    if prompt_len >= state.settings.ctx {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "invalid_request_error",
-            format!("prompt is {prompt_len} tokens, at or beyond the {}-token context", state.settings.ctx),
-            Some("context_length_exceeded"),
-        );
-    }
-    let max_new = req
-        .max_completion_tokens
-        .or(req.max_tokens)
-        .unwrap_or_else(|| (state.settings.ctx - prompt_len).min(8192))
-        .min(state.settings.ctx - prompt_len)
-        .max(1);
-
     let image_urls = crate::vision::collect_image_urls(&req.messages);
     let q4lite = state.settings.engine_kind == crate::engine::EngineKind::Q4Lite;
     let mut image_paths = Vec::new();
+    let mut image_counts: Vec<u32> = Vec::new();
     let embeddings = if image_urls.is_empty() {
         None
     } else if q4lite {
@@ -559,8 +639,9 @@ async fn chat_completions(
             return err(StatusCode::BAD_REQUEST, "invalid_request_error", "this server has no vision reader configured", Some("unsupported_parameter"));
         };
         match vision.prepare(&image_urls, state.settings.allow_remote_images).await {
-            Ok((path, tokens)) => {
-                tracing::info!(images = image_urls.len(), tokens, "images encoded");
+            Ok((path, counts)) => {
+                tracing::info!(images = image_urls.len(), tokens = counts.iter().sum::<u32>(), "images encoded");
+                image_counts = counts;
                 Some(path)
             }
             Err(e) => {
@@ -568,6 +649,32 @@ async fn chat_completions(
             }
         }
     };
+
+    if !image_counts.is_empty() {
+        match expand_image_pads(&tokenizer, ids, &image_counts) {
+            Ok(expanded) => ids = expanded,
+            Err(message) => {
+                return err(StatusCode::BAD_REQUEST, "invalid_request_error", message, Some("invalid_image"));
+            }
+        }
+    }
+
+    let prompt_len = ids.len() as u32;
+    if prompt_len >= state.settings.ctx {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            format!("prompt is {prompt_len} tokens, at or beyond the {}-token context", state.settings.ctx),
+            Some("context_length_exceeded"),
+        );
+    }
+    let max_new = req
+        .max_completion_tokens
+        .or(req.max_tokens)
+        .unwrap_or_else(|| (state.settings.ctx - prompt_len).min(8192))
+        .min(state.settings.ctx - prompt_len)
+        .max(1);
+
     let permit = match queue_permit(&state).await {
         Ok(p) => p,
         Err((status, kind, msg)) => return err(status, kind, msg, Some("queue_full")),

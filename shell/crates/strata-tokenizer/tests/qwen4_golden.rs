@@ -92,3 +92,20 @@ fn special_ids_are_the_published_ones() {
     assert!(!tk.is_special(0));
     assert!(tk.is_special(248045));
 }
+
+
+#[test]
+fn incremental_decode_round_trips_multibyte_text() {
+    let Some(path) = fixture() else { return };
+    let tk = Tokenizer::from_gguf(&path).expect("fixture");
+    for text in ["21°C and 你好.", "emoji 😊 ok", "café naïve"] {
+        let ids = tk.encode_data(text);
+        let mut pending = Vec::new();
+        let mut out = String::new();
+        for (i, id) in ids.iter().enumerate() {
+            out.push_str(&tk.decode_incremental(&[*id], &mut pending, i + 1 == ids.len()));
+        }
+        assert_eq!(out, text, "{text:?}");
+        assert!(pending.is_empty());
+    }
+}

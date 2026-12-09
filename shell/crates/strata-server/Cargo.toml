@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 thiserror.workspace = true
+sysinfo = "0.40"
 tokio.workspace = true
 tower-http = { workspace = true, features = ["cors", "trace", "fs"] }
 tracing.workspace = true

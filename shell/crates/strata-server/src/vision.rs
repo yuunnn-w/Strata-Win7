@@ -175,7 +175,7 @@ impl VisionService {
     }
 
     /// Encode `images` (already written to disk) into one combined `SVE1` file, in order.
-    pub async fn encode_all(&self, images: &[PathBuf]) -> Result<(PathBuf, u32), VisionError> {
+    pub async fn encode_all(&self, images: &[PathBuf]) -> Result<(PathBuf, Vec<u32>), VisionError> {
         if images.is_empty() {
             return Err(VisionError::Image("no images".into()));
         }
@@ -186,11 +186,11 @@ impl VisionService {
         }
         let client = guard.as_mut().unwrap();
         let mut parts = Vec::new();
-        let mut total_tokens = 0u32;
+        let mut counts = Vec::with_capacity(images.len());
         for (i, image) in images.iter().enumerate() {
             let out = self.dir.join(format!("img-{i}.sve"));
             let (tokens, _, _, _) = client.encode(image, &out).await?;
-            total_tokens += tokens;
+            counts.push(tokens);
             parts.push(out);
         }
         let combined = self.dir.join(format!("req-{}.sve", uuid::Uuid::new_v4().simple()));
@@ -202,7 +202,7 @@ impl VisionService {
         for part in parts {
             let _ = tokio::fs::remove_file(part).await;
         }
-        Ok((combined, total_tokens))
+        Ok((combined, counts))
     }
 
     pub async fn shutdown(&self) {
@@ -281,7 +281,7 @@ pub async fn write_images(state: &crate::state::AppState, urls: &[String]) -> Re
 
 impl VisionService {
     /// Write the request's images to the reader's directory and encode them into one `SVE1` file.
-    pub async fn prepare(&self, urls: &[String], allow_remote: bool) -> Result<(PathBuf, u32), VisionError> {
+    pub async fn prepare(&self, urls: &[String], allow_remote: bool) -> Result<(PathBuf, Vec<u32>), VisionError> {
         if !self.configured() {
             return Err(VisionError::NotConfigured);
         }

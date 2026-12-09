@@ -122,9 +122,10 @@ fn load_tokenizer(path: Option<&PathBuf>) -> anyhow::Result<Option<Arc<Tokenizer
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env().add_directive("strata_server=info".parse()?))
-        .init();
+    // RUST_LOG wins; without it, our own logs at info and everything else quiet.
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("strata_server=info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let args = Args::parse();
     let config_path = find_config(args.config.clone(), args.no_config)?;

@@ -11,6 +11,7 @@ use strata_tokenizer::Tokenizer;
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::engine::{EngineKind, EngineSupervisor};
+use crate::hardware::Hardware;
 use crate::vision::VisionService;
 
 #[derive(Debug, Clone)]
@@ -53,6 +54,7 @@ pub struct AppState {
     pub tokenizer: Option<Arc<Tokenizer>>,
     pub engine: Arc<EngineSupervisor>,
     pub vision: Option<Arc<VisionService>>,
+    pub hardware: Arc<Hardware>,
     pub metrics: Metrics,
     pub requests: Mutex<VecDeque<RequestRecord>>,
     pub queue: Arc<Semaphore>,
@@ -83,12 +85,22 @@ impl AppState {
             tokenizer,
             engine,
             vision,
+            hardware: crate::hardware::start(),
             metrics: Metrics::default(),
             requests: Mutex::new(VecDeque::with_capacity(request_log.max(1))),
             queue: Arc::new(Semaphore::new(max_queue)),
             started: Instant::now(),
             generation: Mutex::new(()),
         }
+    }
+
+    /// Process start as Unix seconds (the monitor formats `totals.since`).
+    pub fn since_epoch(&self) -> f64 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        now - self.started.elapsed().as_secs_f64()
     }
 
     pub fn web_dir(&self) -> Option<PathBuf> {

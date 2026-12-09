@@ -66,9 +66,26 @@ pub fn spawn_generation(
     let (tx, rx) = mpsc::channel::<OutEvent>(64);
     let tokenizer = state.tokenizer.clone();
     tokio::spawn(async move {
-        let mut guard = match state.engine.acquire().await {
-            Ok(g) => g,
-            Err(e) => {
+        // A request may wait for the engine behind a long generation; the queue timeout bounds it.
+        let acquire = tokio::time::timeout(
+            Duration::from_secs(state.settings.queue_timeout_s.max(1)),
+            state.engine.acquire(),
+        )
+        .await;
+        let mut guard = match acquire {
+            Err(_) => {
+                let _ = tx
+                    .send(OutEvent::Error {
+                        status: StatusCode::SERVICE_UNAVAILABLE,
+                        kind: "queue_timeout",
+                        message: "the request waited too long for the engine; retry later".into(),
+                        code: Some("queue_timeout"),
+                    })
+                    .await;
+                state.metrics.rejected.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+            Ok(Err(e)) => {
                 let _ = tx
                     .send(OutEvent::Error {
                         status: StatusCode::SERVICE_UNAVAILABLE,
@@ -80,6 +97,7 @@ pub fn spawn_generation(
                 state.metrics.requests_failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return;
             }
+            Ok(Ok(g)) => g,
         };
         let tokenizer: Arc<Tokenizer> = match tokenizer {
             Some(t) => t,
@@ -134,6 +152,14 @@ pub fn spawn_generation(
         while let Some(event) = client.next_event().await {
             match event {
                 EngineEvent::Token(id) => {
+                    // The engine may emit its EOS id as the last T before DONE; it is a stop
+                    // marker, not text (decoding it would append "<|im_end|>" to the answer).
+                    if tokenizer.eos_ids().contains(&id) {
+                        continue;
+                    }
+                    if std::env::var_os("STRATA_DEBUG_TOKEN_IDS").is_some() {
+                        tracing::debug!(id, token = ?tokenizer.token(id), special = tokenizer.is_special(id), "token");
+                    }
                     completion_tokens += 1;
                     let text = tokenizer.decode_incremental(&[id], &mut pending_utf8, false);
                     for item in splitter.push(&text) {
