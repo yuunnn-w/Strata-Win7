@@ -25,9 +25,9 @@
 ## 选择依据
 
 - **12 GB**：实测 `parallel = 1` + DFlash2 比 `parallel = 2` 更快。两条并发请求：
-  - 1 槽 + DFlash2：0.51 s / 1.56 s（串行），expert cache 5,029 槽（49.1%），893 MiB VRAM 空闲；
-  - 2 槽 + DFlash2：2.44 s / 2.77 s（并行），expert cache 3,700 槽（36.1%），871 MiB 空闲。
-  12 GB 上专家缓存缩水抵消了并行的收益，所以 12 GB 用 1 槽 + 会话缓存。`parallel = 2` 的批处理路径已在同一台机器验证可用。
+  - 1 槽 + DFlash2：0.51 s / 1.56 s，expert cache 5,029 槽（49.1%），893 MiB VRAM 空闲；
+  - 2 槽 + DFlash2：2.44 s / 2.77 s，expert cache 3,700 槽（36.1%），871 MiB 空闲。
+  12 GB 上专家缓存缩水抵消了并行的收益，所以 12 GB 用 1 槽 + 会话缓存。`parallel = 2` 的批处理路径在同一台机器上验证可用。
 - **16 GB**：专家缓存比 12 GB 多约 4 GiB，`parallel = 2` 的每请求损失应小于 12 GB；采用 2 槽 + DFlash2。**没有 16 GB 实机，需在 A4000 上复测。**
 - **8 GB / 6 GB**：专家缓存更小，2 槽会显著拖慢单请求；保持 1 槽 + 会话缓存，DFlash2 关闭（drafter 约 0.9 GiB 会进一步挤压缓存）。
 - 6 GB 的 256K 上下文是“能配”，预填充/解码会明显慢；若实测不可接受，降 `max_context = 131072`。
@@ -57,8 +57,11 @@
 
 `parallel = 1` 仍走原来的 `GEN/T/DONE` 路径。
 
-## 尚未验证
+## 验证状态
 
-- 6 GB、8 GB、16 GB 实机；6/8 GB 的 256K 速度与 OOM 风险需要实测。
-- 16 GB 的 `parallel = 2` 相对 1 槽的收益；A4000 到位后按同一组两条并发请求对比。
-- DFlash2 在 16 GB 上的收益（12 GB 实测 52 → 68.4 tok/s）。
+| 档位 | 状态 |
+|---|---|
+| 12 GB | RTX 3060 12 GB 实测（加载、256K、并发、DFlash2 参数扫描），数据见 [EXPERIMENTS.md](EXPERIMENTS.md) |
+| 16 GB | 未实机；按显存预算推算，需要 A4000 16 GB 复测 `parallel = 2` 与 DFlash2 |
+| 8 GB | 未实机；需要 Win7 8 GB 测试机验证 256K 预填充速度与 OOM 边界 |
+| 6 GB | 未实机；256K 可能过慢，必要时降 `max_context = 131072` |

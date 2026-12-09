@@ -1,6 +1,8 @@
 # 验证记录
 
-本页记录在什么硬件/工具链上、用什么命令、得到了什么结果。没有实际执行的测量不写在这里。
+本页只记录**实际执行过**的测量：在什么环境、用什么命令、得到什么结果。功能与版本变更请看
+[RELEASE_NOTES_0.2.1.md](RELEASE_NOTES_0.2.1.md)；配置档位的选择依据见
+[PROFILES.md](PROFILES.md)。
 
 ## 环境
 
@@ -8,23 +10,23 @@
 |---|---|
 | 构建机 | Windows 11 x64 |
 | 目标系统 | Windows 7 SP1 x64 |
-| GPU | NVIDIA GeForce RTX 3060 12 GB（sm_86），驱动 621.47 |
+| GPU | NVIDIA GeForce RTX 3060 12 GB（sm_86），驱动 621.47（开发机）/ 474.11（目标） |
 | CUDA | 11.4.2（V11.4.120） |
 | MSVC | VS2019 Build Tools 16.11 / 14.29.30133 |
 | CMake / Ninja | 4.4.5 / 独立副本 |
-| Rust | stable + nightly（`-Z build-std`） |
+| Rust | stable + `nightly-2026-11-28`（`-Z build-std`，Win7 目标） |
 | 上游 | Strata v0.2.29，commit `3f72fa2`，engine 0.1.77 |
 
 ## 构建
 
 - **引擎**：`-DSTRATA_GEOMETRY=q4_lite`、C++17、`sm_86`、CUDA 11.4，`strata.exe` 链接成功。
 - **视觉**：`strata-vision.exe` 以 `/MT` + VC-LTL5 + YY-Thunks 链接成功。
-- **Rust 外壳**：`x86_64-win7-windows-msvc` + `-Z build-std=std,panic_abort`，链接 VC-LTL5 + YY-Thunks 成功。
-- **q4-lite（0.2.0 预览）**：`strata-q4-lite.exe` 在 CUDA 11.4 / MSVC 19.29 下编译、链接、启动成功。
+- **Rust 外壳**：`x86_64-win7-windows-msvc` + `-Z build-std=std,panic_abort`，链接 VC-LTL5 + YY-Thunks，零警告。
+- **q4-lite 工具链**（`.strata` 引擎，未交付）：`strata-q4-lite.exe` 在 CUDA 11.4 / MSVC 19.29 下编译、链接、启动成功。
 
 ## Windows 7 导入审计
 
-`dumpbin /imports` 与 `YY.Depends.Analyzer /Target:6.1.7600`：
+`dumpbin /imports` 与 `YY.Depends.Analyzer /Target:6.1.7600`（`tools/win7_audit.py`）：
 
 | 二进制 | 导入 DLL |
 |---|---|
@@ -33,21 +35,37 @@
 | `strata-server.exe` | KERNEL32, ADVAPI32, WS2_32, ntdll, msvcrt |
 | `strata-q4-lite.exe` | KERNEL32, cudart64_110 |
 
-四者都没有 `api-ms-win-*`、UCRT、`VCRUNTIME140`/`MSVCP140`，`tools/win7_audit.py` 的 findings 为空。
+四者都没有 `api-ms-win-*`、UCRT、`VCRUNTIME140`/`MSVCP140`，findings 为空。
+Win7 真机上的运行验证仍未做（见文末）。
+
+## 自动化测试
+
+```powershell
+cd shell
+$env:STRATA_QWEN4_TOKENIZER = "…/.research/fixtures/qwen4-tokenizer/qwen4-tokenizer.gguf"
+cargo test --workspace --locked      # 6 协议 / 2 chat / 13 协议解析 / 13 server / 7 HTTP e2e / 10 tokenizer / 3 golden，全部通过
+```
+
+- Tokenizer：上游 `qwen4/golden.json` 的 15 组模板字符串逐字节一致，分段编码的 token id 全部一致。
+- HTTP：非流式、SSE 帧序、思考/正文分离、工具调用、图片 → SVE1 → `GENI`、health/models、鉴权与 400 语义。
+- 页面规则：`node tools/mdcheck.mjs` —— 21 个用例（标题层级、嵌套/任务列表、表格对齐、图片、
+  自动链接、转义、HTML 转义、代码着色、流式半截代码块）。
+- 页面冒烟：`node tools/web_smoke.js` —— 对话页默认中文与 `?lang=en`、`/monitor.html` 渲染、
+  控制台无错误（需要 Playwright，在 CI 的 ubuntu job 中安装 chromium 后执行）。
+- 翻译完整性：从代码与 HTML 提取的全部 `tr()` / `data-i18n` 键都在 `web/locales/zh.json` 中有条目。
 
 ## 推理（RTX 3060 12 GB，Qwen4-35B-A3B UD-IQ3_XXS）
 
-模型准备（ModelScope 直连，两片共约 29.6 GB）：`trunk40.gguf`（1021 张量、40 块）、`pack-trunk40/`
-（dense.bin 809 MB）、`expert-profile.bin`、`mmproj-BF16.gguf`。
+模型准备（ModelScope 直连，两片共约 29.6 GB）：`trunk40.gguf`（1021 张量、40 块）、
+`pack-trunk40/`（dense.bin 809 MB）、`expert-profile.bin`、`mmproj-BF16.gguf`。
 
-引擎（`--pack ... --native ... --ple-gguf ... --expert-cache auto --prefill 4096 --max-context 32768
---kv int8 --spec 2`）：
+引擎参数：`--pack … --native … --ple-gguf … --expert-cache auto --prefill 4096 --max-context 32768 --kv int8 --spec 2`。
 
 - 启动到 `READY 32768 stop hold holdb`；显存约 **10.4 / 12 GiB**，专家缓存 4,937 slots / 6,516 MiB，
   host-pinned arena 13.5 GB。
-- **native IQ pack 必须 `--spec >= 2`**，否则引擎拒绝启动；没有 MTP 文件时 draft 回退 lookup。
+- **native IQ pack 需要 `--spec >= 2`**，否则引擎拒绝启动；没有 MTP 文件时 draft 回退 lookup。
 
-实测（经由 `strata-server.exe`，对话页同源）：
+经由 `strata-server.exe`（对话页同源）：
 
 | 场景 | 结果 |
 |---|---|
@@ -60,24 +78,17 @@
 | 工具调用 | `finish_reason=tool_calls`，回填 tool 结果后正常续答 |
 | 停止 | 客户端断开/停止后引擎收到 `STOP`，记录 76 tokens 后结束 |
 
-## HTTP / 网页
+## 量化选择：KL 对比（Qwen4-35B-A3B，RTX 3060 12 GB）
 
-- 真实 Qwen4 tokenizer（从 `tokenizer.json` 生成的 GGUF fixture）：
-  - Qwen4 golden：15 组模板字符串逐字节一致；分段编码的 15 组 token id 全部一致。
-  - 6 个 axum 端到端测试：非流式、SSE、思考/正文分离、工具调用、图片 → SVE1 → `GENI`、health/models。
-- Playwright + 真实 Chrome：对话页可发消息并显示回复；监控页与对话页的 Monitor 标签无 JS 错误。
-
-## 0.2.0 KL 对比（Qwen4-35B-A3B，RTX 3060 12 GB）
-
-参考模型是 Unsloth `UD-Q8_K_XL`（主文件 40.53 GB），不是 BF16；因此下表是“对 Q8_K_XL”的 KL，
-绝对值会小于“对 BF16”的 KL，只用于同表内比较。上游 `qwen4_family.py` 的 BF16 数据可作锚点：
+参考模型是 Unsloth `UD-Q8_K_XL`（主文件 40.53 GB），不是 BF16；下表是“对 Q8_K_XL”的 KL，
+绝对值小于“对 BF16”，只在同表内比较。上游 `qwen4_family.py` 的 BF16 数据可作锚点：
 `UD-Q8_K_XL` KL 0.0120 / top-1 97.97%，`UD-IQ3_XXS` KL 0.0337 / top-1 96.44%。
 
 方法：
 
 - 两段 128-token 文本（中文/英文/代码/数学），共 254 个 next-token 位置。
 - `strata --serve` + `STRATA_DUMP_FIRST_LOGITS`；对每个前缀发 `GEN 1 <ids[:k]>`，前缀复用，
-  每个请求只预填充 1 个 token。**native IQ pack 在 `generate` 模式下不会走 per-token dump 点，
+  每个请求只预填充 1 个 token。**native IQ pack 在 `generate` 模式下不经过 per-token dump 点，
   `--dump-logits` 只会得到空文件；`STRATA_DUMP_FIRST_LOGITS` 是 native pack 唯一可用的出口。**
 - `--expert-cache 1 --expert-cache-cpu-order` 固定专家计算路径；同一 Q8 两次运行 KL = 0、top-1 31/31，
   证明剩余差异不是缓存舍入噪声。
@@ -94,99 +105,115 @@
 
 - 所有量化相对 Q8 都在 0.078–0.108 nats/token（0.11–0.16 bits/token），差距不大。
 - 同尺寸对 1：GSQ IQ3_S（18.01 GB）vs UD-IQ3_XXS（17.55 GB）。UD 的 mean KL 低 0.0091，
-  但配对 95% bootstrap CI 为 [-0.027, +0.009]（t=-1.01），**不显著**；GSQ 的 top-1 更高
-  （92.1% vs 89.4%）。
+  但配对 95% bootstrap CI 为 [-0.027, +0.009]（t = -1.01），**不显著**；GSQ 的 top-1 更高（92.1% vs 89.4%）。
 - 同尺寸对 2：GSQ IQ3_XXS（16.93 GB）vs UD-IQ2_M（15.43 GB）。KL 0.108 vs 0.102，
-  CI [-0.022, +0.011]（t=-0.71），**不显著**；UD 小 1.5 GB，空间效率更好。
-- PPL 只在 127-token 单文本上统计，噪声大，且 Q8 参考的 PPL 不是最低；不要用 PPL 排序，以 KL 为准。
+  CI [-0.022, +0.011]（t = -0.71），**不显著**；UD 小 1.5 GB，空间效率更好。
+- PPL 只在 127-token 单文本上统计，噪声大，且 Q8 参考的 PPL 不是最低；排序以 KL 为准。
 - `--compat-bf16` 会把少量非原生 dense 张量舍入到 BF16（Q8 max |err| 0.0039；IQ 0.0156），
   对五个模型一致；专家和 PLE 字节不变。
 
-结论：**没有统计显著的赢家**。Unsloth 的 mean KL 略低、空间效率更好；GSQ 的 top-1 略高。
+结论：没有统计显著的赢家。Unsloth 的 mean KL 略低、空间效率更好；GSQ 的 top-1 略高。
+**交付选择 GSQ-RCO IQ3_S + PLE-Q8_0**：top-1 最高（关键 token 误差更低），mean KL 的差异不显著。
+对应文件：`trunk40.gguf` 16.13 GB + `pack-trunk40/` 1.88 GB + `ple-Q8_0.gguf` 21.76 GB。
 
-**交付选型（2026-12-09）**：最终采用 **GSQ-RCO IQ3_S + PLE-Q8_0**。理由：top-1 92.1% 最高，
-关键 token 的误差更低；mean KL 0.0868 略高于 UD-IQ3_XXS 的 0.0777，但配对差异不显著。
-交付包已切换到该权重（`trunk40.gguf` 16.13 GB + `pack-trunk40/` 1.88 GB + `ple-Q8_0.gguf` 21.76 GB）。
+## 多槽并行（RTX 3060 12 GB）
 
-## 0.2.0 多槽并行（RTX 3060 12 GB 实测）
+引擎用 `--batch N`；服务器按槽发 `BGEN`、收 `BT`/`BDONE`，提示词逐个准入、槽内解码并行。
+1 槽与 2 槽（都带 DFlash2、256K、`kv int8`、`kv_resident 32768`）对比两条并发请求：
 
-引擎用 `--batch N`；Rust 服务器按槽发 `BGEN`、收 `BT`/`BDONE`，提示词逐个准入、槽内解码并行。
-12 GB 上对比了 1 槽和 2 槽（都带 DFlash2、256K、`kv int8 --kv-resident 32768`）：
+| 配置 | 两条请求完成时间 | expert cache | VRAM 空闲 |
+|---|---|---|---:|
+| `parallel = 1` + DFlash2 | 0.51 s / 1.56 s | 5,029 槽（49.1%） | 893 MiB |
+| `parallel = 2` + DFlash2 | 2.44 s / 2.77 s | 3,700 槽（36.1%） | 871 MiB |
 
-| 配置 | 两条并发请求的完成时间 | expert cache | VRAM 空闲 |
-|---|---|---|---:|---:|
-| `parallel = 1` + DFlash2 | 0.51 s / 1.56 s（串行） | 5,029 槽（49.1%） | 893 MiB |
-| `parallel = 2` + DFlash2 | 2.44 s / 2.77 s（并行） | 3,700 槽（36.1%） | 871 MiB |
+12 GB 上 1 槽更快：两个槽各分走约 0.77 GiB 会话 VRAM，专家缓存从 49% 降到 36%，抵消了并行的收益。
+因此 12 GB 用 `parallel = 1`；2 槽路径保留并已实测可用。6/8 GB 同样用 1 槽。
+16 GB 的 `parallel = 2` 是按显存预算的推断，**尚无 16 GB 实机数据**。
 
-12 GB 上 **1 槽 + DFlash2 更快**：并行两个槽各分走约 0.77 GiB 会话 VRAM，专家缓存从 49% 掉到
-36%，抵消了并行的吞吐收益。因此 12 GB 配置用 `parallel = 1`，2 槽批处理路径仍保留并已实测可用。
-16 GB 有约多 4 GiB 专家缓存，配置用 `parallel = 2`，但**没有 16 GB 实机，需在 A4000 上复测**。
-6/8 GB 配置保持 1 槽。
+## DFlash2 投机解码（Qwen4，RTX 3060 12 GB）
 
-## DFlash2（Qwen4，RTX 3060 12 GB 实测）
+草稿模型：`RadixArk/Qwen4-35B-A3B-Dflash2`（790 MB BF16）→ `dflash2_pack.py --q4_0 --q4_0-selector`
+→ 222.7 MB pack。引擎参数：
 
-Qwen4 的 DFlash2 **不是不可用**；它需要单独的 draft pack，且服务端配置此前有一个路径解析 bug。
+```
+--draft dflash2 --draft-model <pack> --draft-tap block-input \
+--mtp-draft-vocab <draft_vocab.bin> --spec 8 --draft-conf 0.35
+```
 
-- 草稿模型：`RadixArk/Qwen4-35B-A3B-Dflash2`（790 MB BF16）→
-  `dflash2_pack.py --q4_0 --q4_0-selector` → **222.7 MB** pack。
-- 引擎参数：`--draft dflash2 --draft-model <pack> --draft-tap block-input --mtp-draft-vocab <draft_vocab.bin> --spec 6 --draft-conf 0.35`。
-- 之前“用不了”的两个原因：
-  1. `draft = "dflash2"` 被配置层当成了路径，实际传成 `--draft <configdir>/dflash2`，引擎报
-     `--draft takes mtp, dflash2 or auto`；已修复（`draft` 是 kind，`draft_model`/`mtp_draft_vocab` 才是路径）。
-  2. 没有 `draft_vocab.bin`；即使有 pack，引擎也会拒绝启动。
-- CUDA 11.4 不是阻塞项：`dflash2.cu` 在补丁 0004 后编译成功（`dflash2.cu.obj` 存在），
-  交付的 `strata-engine.exe` 实际加载了 drafter；`dflash2_absent.cpp` 只是可选的 no-DFlash2 profile，未启用。
+必要条件（缺一引擎会拒绝启动或报错）：
 
-实测（同一 128-token 中文回答，thinking off）：
+- `draft` 是 kind（`mtp|dflash2|auto`），不是路径；路径键是 `draft_model` 与 `mtp_draft_vocab`。
+- 必须有 `draft_vocab.bin`（草稿词表），否则即使 pack 正确也会退出。
+- Qwen4 需要 `--draft-tap block-input`。
+- CUDA 11.4 不是阻塞项：补丁 0004 后 `dflash2.cu` 编译通过，交付引擎实际加载 drafter。
+
+同一 128-token 中文回答（thinking off）：
 
 | 配置 | 解码 | expert cache | drafter 显存 |
 |---|---:|---:|---:|
 | `--spec 2` lookup | 52.0 tok/s | 5,563 slots | 0 |
-| DFlash2, `--spec 6` | **68.4 tok/s** | 5,307 slots | 399 MiB + 170 MiB head + 338 MiB buffers |
+| DFlash2 `--spec 6` | **68.4 tok/s** | 5,307 slots | 399 MiB + 170 MiB head + 338 MiB 缓冲 |
 
-- DFlash2 用约 0.9 GiB 显存换 +31% 解码；12 GB 上仍净赚，但 expert cache 少约 4.6%。
-- 引擎日志提示：在 12 GB NVIDIA 卡上 MTP drafter 在多数测量中更快（code prompt、窗口 6 约 +3%）；
-  Qwen4 的 MTP 运行时尚未支持，所以 DFlash2 是当前唯一可用的投机解码路径。
-- 参数扫描（12 GB，1 槽，DFlash2，256K，`draft_tap=block-input`；每组先预热，再取稳态 3–5 次）：
+参数扫描（12 GB，1 槽，256K，`draft_tap=block-input`；每组先预热，取稳态 3–5 次）：
 
-  | spec / draft_conf | 说明型 prompt 稳态 | 代码型 prompt 稳态 |
-  |---|---|---:|---:|
-  | 4 / 0.35 | 96–103 tok/s | — |
-  | 6 / 0.35（上游默认） | 99–108 | 148–152 |
-  | 8 / 0.35 | **104–114** | **155–160** |
-  | 8 / 0.50 | 108–112 | 142–144 |
-  | 6 / 0.20 / 0.50 | 89–107 / 96–110 | — |
+| spec / draft_conf | 说明型 prompt 稳态 | 代码型 prompt 稳态 |
+|---|---|---:|
+| 4 / 0.35 | 96–103 tok/s | — |
+| 6 / 0.35（上游默认） | 99–108 | 148–152 |
+| 8 / 0.35 | **104–114** | **155–160** |
+| 8 / 0.50 | 108–112 | 142–144 |
+| 6 / 0.20 / 0.50 | 89–107 / 96–110 | — |
 
-  `spec=8` 在两类 prompt 上略优于 6，`draft_conf=0.35` 比 0.50 更适合代码；12/16 GB 配置用
-  **`spec=8, draft_conf=0.35`**。spec8 比 spec6 多约 86 MiB 验证缓冲（12 GB 上仍余约 807 MiB）。
-  首次请求仍受 cold prompt 影响，不计入稳态。
-- 6/8 GB 不建议默认开（expert cache 太小，可能得不偿失）；16 GB 建议作为可选优化并实测。
-- 多槽：引擎支持每槽 drafting；服务器已实现 `--batch N`/`BGEN` 路径，但 12 GB 上 2 槽实测更慢（见上）。
+12/16 GB 配置取 **`spec = 8`、`draft_conf = 0.35`**：两类 prompt 的稳态都最好；`spec=8` 比 `spec=6`
+多约 86 MiB 验证缓冲（12 GB 上仍余约 807 MiB）。首次请求受 cold prompt 影响，不计入稳态。
+6/8 GB 不默认开启（专家缓存太小，收益不确定）。引擎日志同时提示：在 12 GB 卡上 MTP 在多数测量中更快，
+但 Qwen4 的 MTP 运行时不受支持，因此 DFlash2 是当前唯一可用的投机解码路径。
 
-## 0.2.1 监控与界面验证（RTX 3060 12 GB，交付目录）
+## 监控指标与页面（交付目录，RTX 3060 12 GB）
 
-- 指标补全：`/metrics` 的 `live`（`prompt_read/prompt_total/reused/prefill_tok_s_mean`）、`engine`
-  （`expert_slots=5029`、`experts=10240`、`spec=8`、`gen`）、`hardware`（`ram_used/ram_total`、
-  `gpu_power_limit=170`、`gpu_pcie_rx_mb`）与 `history` 的速度/PCIe 数组全部实测有值。
-  6,029 token 的长 prompt 观察到 `state=reading`、`prompt_read` 递增、预填充 1.6k tok/s；
-  解码期间 PCIe 接收 0.7–4.3 GB/s，与专家缓存未命中的读取一致。
-- 页面：`tools/mdcheck.mjs` 21 个 Markdown/转义/流式用例通过；`tools/web_smoke.js` 检查默认中文、
-  `?lang=en` 与 `/monitor.html`（需要 Playwright，在 CI 的 ubuntu runner 上执行）。
-- 翻译：从代码与 HTML 中提取的全部 `tr()`/`data-i18n` 键在 `locales/zh.json` 中都有条目（555 键），
-  脚本按同一规则重新扫描后仅剩注释里的示例键，不属于界面文本。
-- 视觉回归：四档 profile 之前 `[engine] vision = false` + `[vision] enabled = false`，图片请求返回
-  `this engine was started without --vision`。修正为 `vision = true`（不带参数的引擎 flag）并在
-  `[vision]` 里给出 `strata-vision.exe`/`mmproj-BF16.gguf`。12 GB 实测 `/health.images = true`，
-  监控页截图被正确描述（prompt 308 token，含图片占位），页面的能力标记出现“图片”。
-- 构建：Rust workspace（含 Win7 目标 `x86_64-win7-windows-msvc`）零警告；`cargo test --workspace --locked`
-  全绿；`win7_audit.py` 对新的 `strata-server.exe` 仍为 0 findings。
-- 交付目录：0.2.1 的 `strata-server.exe` + 同步后的 `web/`、`profiles/`，`SHA256SUMS`（95 个文件，
-  排除运行时 `logs/` 与会话缓存内容）全部校验通过；`/props` 报 `server_version=0.2.1`，
-  非流式与流式请求、思考内容、监控页与对话页在交付目录上实测可用。
+`/metrics` 实测字段：
 
-## 已知限制
+- `live`：6,029 token 长 prompt 期间 `state=reading`、`prompt_read` 递增到 6,024、预填充 1.6k tok/s；
+  解码期间 `generated/tok_s/reused` 有值（约 90–105 tok/s）。
+- `engine`：`expert_slots=5029`、`experts=10240`、`expert_cache_mib=6144`、`vram_free_mib=893`、
+  `spec=8`、`mtp_max=8`、`lookup=3`、`gen`（引擎启动计数）。
+- `hardware`：`ram_used/ram_total`、`gpu_power_limit=170`、PCIe `gpu_pcie_rx_mb/gpu_pcie_tx_mb`
+  —— 解码期间 0.7–4.3 GB/s 接收，与专家缓存未命中的主机读取一致。
+- `history`：解码/预填充速度、PCIe 接收、内存的数组（5 s 采样）。
+- `conversation_cache`、`requests_kept` 有值。
 
-- Win7 真机尚未执行；导入表与 API 审计已完成。
-- A4000 16 GB 的显存/速度未测（3060 12 GB 上 IQ3_XXS 常驻约 10.4 GiB）。
-- `.strata` 权重已在 ModelScope 公开；Balanced 实测后因 12 GB 上仅 35.6% 专家驻留被删除，Compact 未下载；q4-lite 仍缺长期真实权重验证。
-- GPU 监控依赖 `nvidia-smi`；无 NVIDIA 驱动的机器上这些卡片显示 “—”。
+页面功能（手动驱动 + 截图核对）：默认中文、会话置顶分组、标题栏与 `ctx 已用/总量`、生成时输入区的
+实时 `tok · t/s`、思考面板自动跟随、悬停操作条（复制/重新生成/编辑/回到此处）、示例提示卡片、
+浅色与深色主题、`/monitor.html` 的硬件卡片。
+
+## 视觉输入（交付目录，12 GB）
+
+引擎需要 `--vision`（不带参数的 flag），图片编码器由 `[vision]` 段配置（`strata-vision.exe` +
+`mmproj-BF16.gguf`，CPU）。两处都开启时：
+
+- `/health` 报 `images: true`、`vision.enabled: true`、`reader: cpu`；
+- 一张 1495×1050 的监控页截图（data URL）被正确描述，`prompt_tokens = 308`（含图片占位）；
+- 对话页的能力标记出现“图片”，附件按钮允许选图片。
+
+若引擎缺少 `--vision`，图片请求返回 `this engine was started without --vision`。
+
+## 交付包完整性
+
+```powershell
+cd 交付包 ; sha256sum -c SHA256SUMS        # 95 个文件全部 OK
+```
+
+清单覆盖程序、CUDA 运行库、网页、四档 profile、权重与会话目录说明；不包含运行期生成的
+`logs/` 与 `sessions/` 缓存内容。`/props` 报 `server_version` 与 `VERSION` 一致、`cuda=11.4`、`arch=sm_86`、
+`context=262144`。
+
+## 未验证
+
+| 项 | 状态 |
+|---|---|
+| Windows 7 SP1 真机运行 | 未做（导入表与 API 审计已通过） |
+| RTX A4000 16 GB（`parallel = 2`、256K） | 未做 |
+| 6 GB / 8 GB 实机（含 Win7 8 GB 测试机） | 未做，配置按预算推算 |
+| `.strata`（Compact/Balanced/Ultra）权重 | Balanced 在 12 GB 上实测后放弃（专家驻留仅 35.6%）；Compact 未下载；q4-lite 引擎不在交付范围 |
+| 控制向量 / 实验性速度投影 | 引擎与配置可透传，但本项目的请求级开关与 `cvec` 观测未接；见 [ENGINE_PARAMS.md](ENGINE_PARAMS.md) |
+| GPU 监控在没有 NVIDIA 驱动的机器上 | 相应卡片显示 `—`，`hardware_static.gpu_note` 说明原因 |

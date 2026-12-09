@@ -22,7 +22,7 @@
 四个进程各司其职，补丁面尽量小：
 
 - **引擎**是上游 Strata 的 C++/CUDA 程序，本项目只以补丁系列修改其构建兼容性，不改推理逻辑。
-- **视觉编码器**独立进程，只在有图片时启动/使用；引擎通过 `GENI`（0.1.0）或 `image=` 键（q4-lite）读取图片。
+- **视觉编码器**独立进程，只在有图片时启动/使用；`strata`（GGUF）引擎走 `GENI`，`q4-lite` 引擎走 `image=` 键。
 - **服务器**不链接 CUDA，不加载权重；它做 tokenizer、模板、协议、HTTP 和静态资源。
 - **网页**是纯静态文件，由服务器同源提供，离线可用。
 
@@ -76,7 +76,7 @@ shell/crates/
 ## 5. 视觉
 
 - 输入：`data:` URL、`file://`、本地路径；远程 URL 默认拒绝。
-- 0.1.0 引擎：`strata-vision.exe` 逐图 `ENC`，输出 SVE1，多图按顺序拼接成一个文件，随 `GENI` 传给引擎。
+- `strata`（GGUF）引擎：`strata-vision.exe` 逐图 `ENC`，输出 SVE1，多图按顺序拼接成一个文件，随 `GENI` 传给引擎。
 - q4-lite 引擎：图片写成临时文件，以 `image=<path>` 键传入，由引擎自己编码。
 - 临时文件在请求结束时删除。
 
@@ -97,17 +97,20 @@ shell/crates/
 
 ## 8. 发布布局
 
+`tools/package.ps1` 产出的目录就是运行所需的全部程序与配置，整目录可原样搬移：
+
 ```text
 strata-win7-<version>-x64/
-├─ strata-server.exe
-├─ strata-engine.exe
-├─ strata-vision.exe
+├─ strata-server.exe / strata-engine.exe / strata-vision.exe / strata-device.exe
 ├─ cudart64_110.dll / cublas64_11.dll / cublasLt64_11.dll
-├─ web/                  对话页、监控页、离线资源
-├─ strata.toml
-├─ logs/                 运行时创建
-├─ LICENSE / NOTICE / WIN7-README.txt / SHA256SUMS
-└─ （可选）模型文件与 pack-trunk40/
+├─ web/                       对话页、监控页、独立监控页、离线资源
+├─ profiles/strata-*.toml     6 / 8 / 12 / 16 GB 四档配置
+├─ strata.toml                默认配置（16 GB），路径相对自身解析
+├─ start.bat, start-*.bat     双击启动（按档位选一个）
+├─ MODEL.txt                  权重来源、sha256、获取方式
+├─ LICENSE / NOTICE / VERSION / WIN7-README.txt / SHA256SUMS
+└─ （运行期）logs/、sessions/  # 不在清单里，可删
 ```
 
-模型权重不随发布包分发；`strata.toml` 指向用户自己的模型目录。
+模型权重与 `mmproj-BF16.gguf` 不随发布包分发，按 `MODEL.txt` 取；
+`expert-profile.bin`、`draft_vocab.bin` 由 `-MetadataDir` 指定时附带（它们由权重派生，不是权重本体）。

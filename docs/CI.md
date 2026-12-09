@@ -142,30 +142,36 @@ jobs:
 
 - `UPSTREAM.lock.product_version`：上游产品版本（例如 `0.2.29`）。
 - `UPSTREAM.lock.engine_version`：引擎版本（例如 `0.1.77`）。
-- 本项目 `VERSION`：补丁/外壳版本（例如 `0.2.0`）。
+- 本项目 `VERSION`：外壳与补丁的版本号。
 - Release tag：`v<product_version>-win7.<build>`，例如 `v0.2.29-win7.1`。
 - Release title：`Strata 0.2.29 (Win7 / CUDA 11.4 / sm_86) build 1`。
 
 ### 4.2 发布内容
+
+`tools/package.ps1` 组装的目录就是交付目录的结构（权重除外）：
 
 ```text
 strata-win7-<version>-x64/
 ├─ strata-server.exe
 ├─ strata-engine.exe
 ├─ strata-vision.exe
+├─ strata-device.exe
 ├─ cudart64_110.dll
 ├─ cublas64_11.dll
 ├─ cublasLt64_11.dll
-├─ web/                       # 对话页/监控页（离线）
-├─ strata-model.example.json
-├─ strata.toml
-├─ README-WIN7.txt
-├─ LICENSE
-├─ NOTICE
-└─ SHA256SUMS
+├─ web/                       # 对话页 / 监控页 / 独立监控页（离线、默认中文）
+├─ profiles/strata-*.toml     # 6 / 8 / 12 / 16 GB 四档
+├─ strata.toml                # 默认 16 GB 配置（路径相对自身）
+├─ start.bat, start-{6g,8g,12g,16g}.bat
+├─ MODEL.txt                  # 权重来源、sha256、获取方式（ModelScope 直连）
+├─ WIN7-README.txt
+├─ LICENSE / NOTICE / VERSION
+└─ SHA256SUMS                 # 包内全部文件（递归），不含清单自身
 ```
 
-模型权重与 `mmproj-BF16.gguf` 由模型目录提供，不随程序包重复分发。
+模型权重与 `mmproj-BF16.gguf` 不随程序包分发，按 `MODEL.txt` 取。
+传 `-MetadataDir <模型目录>` 时会附带由权重派生、但不是模型本体的小文件
+（`expert-profile.bin`、`draft_vocab.bin`）；不传则包仍可用，只是需要用户自己生成或下载。
 
 每个 release 的 notes 包含：
 

@@ -1,7 +1,12 @@
 # Qwen4-35B-A3B 在 Strata 中的支持现状
 
-本文根据上游 `v0.2.29` / engine `0.1.77` 的文档与源码整理，日期 2026-12-08。  
+本文根据上游 `v0.2.29` / engine `0.1.77` 的文档与源码整理，是模型与量化选型的依据。
+文中的 `docs/…`、`terminal/…`、`engine/…` 指**上游 Strata 仓库**的路径，本项目的文件在 `Strata-Win7/` 下。
+
 结论先说：**支持，但分两条引擎/格式路径；GGUF 需要转换，`.strata` 原生包需要另一个引擎。**
+当前交付走 GGUF + `q4_lite` 几何的 `strata` 引擎，权重为 **GSQ-RCO IQ3_S + PLE-Q8_0**：
+运行参数以 [`profiles/`](../profiles) 与 [PROFILES.md](PROFILES.md) 为准，实测数据以
+[EXPERIMENTS.md](EXPERIMENTS.md) 为准；`.strata` 原生路径不在当前交付范围。
 
 ---
 
@@ -24,7 +29,7 @@ Qwen4-35B-A3B 是 `qwen4exp` 架构在 `q4_lite` 形状上的首个公开模型�
 | B. 原生包 | `strata-q4-lite`（独立 CMake 工程，`src/q4lite`） | `.strata` v1.1（Compact / Balanced / Ultra） | 面向 12/24/32 GiB 卡；无需 GGUF 转换 |
 
 > 注意：默认的 `strata` 构建是 `flash_next` 形状（Qwen3.8-Flash-Next），**不能**直接跑 Qwen4。  
-> 本项目此前的第一次验证构建是 `flash_next`；随后已用 `-DSTRATA_GEOMETRY=q4_lite` 重新构建成功（约 98.4 MB，`--help` 正常）。`tools/build-engine.ps1` 已默认 `q4_lite`。真实权重推理已在 RTX 3060 12 GB 上端到端验证（见 `docs/EXPERIMENTS.md`）。
+> Qwen4 必须用 `-DSTRATA_GEOMETRY=q4_lite` 构建（`flash_next` 形状不适用）；`tools/build-engine.ps1` 已默认 `q4_lite`。真实权重推理在 RTX 3060 12 GB 上的端到端结果见 [EXPERIMENTS.md](EXPERIMENTS.md)。
 
 ---
 
@@ -169,8 +174,10 @@ python tools/make_profile.py --no-base --n-layer 40 --n-expert 256
 - 自己的 `Q4Engine`、`Q4File`、`Q4Engine` 前向、Q4 注意力/GDN/MoE kernel；
 - 编译形状固定为 `q4_lite`；
 - 支持 CUDA / HIP；
-- 支持 `--serve` 行协议、`--parallel` 批槽、`--mtp`/`--dflash2`、`--vision`、`--features`；
-- 支持 `--ple-io auto|direct|ram|mmap`、`--ram-budget-mib`、`--vram-budget`、`--vram-reserve-mib`、`--kv fp16|int8|fp8|k8v4|q4_0`。
+- 行协议与参数键名取自 `engine/src/q4lite` 源码：`--serve`、`--parallel`、`--mtp`/`--dflash2`、`--vision`、
+  `--features`、`--ple-io auto|direct|ram|mmap`、`--ram-budget-mib`、`--vram-budget`、`--vram-reserve-mib`、
+  `--kv fp16|int8|fp8|k8v4|q4_0`。**该可执行文件没有 `--help`**（实测：`strata-q4-lite: unknown option --help`），
+  所以真要启用这条路径时，参数拼写要按当时的上游源码逐项核对，下面的启动只是概念示例。
 
 典型启动（概念示例）：
 
@@ -220,17 +227,17 @@ strata-q4-lite.exe ^
 
 ---
 
-## 5. 对本项目的建议
+## 5. 本项目的实现状态
 
-1. **GGUF 路径已跑通**：`-DSTRATA_GEOMETRY=q4_lite` + 真实 IQ3_XXS 权重在 3060 上完成推理，见 `docs/EXPERIMENTS.md`。
-2. **模型选择**：
-   - 12GB 3060 上优先 `GSQ-RCO-IQ2_S`（13.39 GB）或 `UD-IQ3_XXS`；配合 `--expert-cache auto`、`--kv int8`、`--prefill 4096`，部分专家放 RAM。
-   - 如果显存/内存允许，`UD-Q4_K_XL` 质量更好，但文件更大、offload 更多。
-3. **`.strata` Compact 作为 0.2.0 目标**：`strata-q4-lite` 的 CUDA 11.4 移植与编译已完成；剩余是真实权重加载、GEN/BGEN 协议与发布包双引擎。
-4. **MTP 优先**：Qwen4 默认 MTP；DFlash2 作为 opt-in，12GB 上注意显存预算。
-5. **不要承诺 3060 性能**：上游数据来自 V100/R9700/5090；3060 的 decode、首 token、显存占用需要实测后写进文档。
-
----
+1. **GGUF 路径已实现并在 12 GB 上实测**：`-DSTRATA_GEOMETRY=q4_lite` 的 `strata` 引擎 + 真实 IQ3_S 权重，
+   见 [EXPERIMENTS.md](EXPERIMENTS.md)。
+2. **交付权重**：GSQ-RCO IQ3_S（`trunk40.gguf` + `pack-trunk40/`）、PLE-Q8_0（`ple_io = "direct"`，
+   不占 RAM/VRAM）、40 层 × 256 专家的 `expert-profile.bin`。
+3. **`.strata` 原生路径**：`strata-q4-lite` 已能在 CUDA 11.4 / MSVC 19.29 下编译启动，但未进入交付；
+   缺真实权重下的加载验证与双引擎发布流程，这里只保留研究结论。
+4. **投机解码**：Qwen4 不支持 MTP 运行时，DFlash2 是唯一可用的路径（12/16 GB 默认开启）。
+5. **性能数字**：上游数据来自 V100 / R9700 / 5090 等卡。3060、A4000 的解码速度、首 token、显存占用
+   一律以本项目自己的实测为准；未实测的档位不写数字。
 
 ## 6. 快速对照表
 
@@ -247,7 +254,7 @@ strata-q4-lite.exe ^
 | KV 格式？ | fp16 / int8 / fp8 / k8v4 / q4_0 |
 | MTP？ | 支持；sidecar 需 `mtp_qwen4_rt.py`；GSQ-RCO 自带 `blk.40` |
 | DFlash2？ | 支持，NVIDIA sm_75+ opt-in；约 1.2 GiB 额外显存 |
-| 视觉？ | 0.1.0 已纳入：`strata-vision` 0.2.25+，mmproj-BF16.gguf（0.9 GB），CPU 编码器 |
+| 视觉？ | 已交付：`strata-vision`（上游 0.2.25+）+ `mmproj-BF16.gguf`（0.9 GB），CPU 编码器，不占显存 |
 
 
 ---
@@ -369,19 +376,21 @@ Qwen4 的 PLE/engram 表约 11.5 GB（IQ4_NL）或 21.76 GB（Q8_0），不能�
 
 | 方案 | 权重大小 | 16GB 适配 | 质量 | 备注 |
 |---|---:|---|---|---|
-| `.strata` Compact | 11.49 GB（不含 PLE） | 最好，留 ~4.5GB | 中 | 0.2.0；q4-lite 已编译，缺权重 |
+| `.strata` Compact | 11.49 GB（不含 PLE） | 最好，留 ~4.5GB | 中 | 不在当前交付范围；q4-lite 已编译，缺真实权重验证 |
 | GSQ-RCO-IQ2_S | 13.39 GB + PLE | 较好，留 ~2.6GB | 较低 | 需转换；PLE 外置 |
 | GSQ-RCO-IQ3_XXS | 15.54 GB + PLE | 很紧，需 offload | 中 | 需转换；A4000 可尝试 |
 | GSQ-RCO-IQ3_S | 16.61 GB + PLE | 超过 16GB，必须 offload | 中高 | 需转换；A4000 可尝试 |
 | UD-IQ3_XXS（本项目） | 28.74 GB（16.73 + 11.52） | 较好，可加大 expert cache | 中 | 已实测；3060 12GB 可跑 |
 | UD-Q4_K_XL | 36.24 GB（24.72 + 11.52） | 必须较多 offload | 最高 | 需转换；RAM/SSD 要够 |
 
-### 8.3 推荐
+### 8.3 当前 16 GB 配置的选择
 
-- **质量优先**：`UD-Q4_K_XL`，接受 offload 带来的 decode 下降；A4000 16GB + 64GB RAM + NVMe 是合理配置。
-- **质量/显存平衡**：`GSQ-RCO-IQ3_XXS` 或 `IQ3_S`；16GB 能比 12GB 多放一些专家，但仍需 `--expert-cache auto`。
-- **最省心/最贴合 16GB**：`.strata` Compact 11.49GB + `strata-q4-lite`；但这是独立移植项。
-- **不建议**：在 16GB 上追求全专家驻留 + PLE 驻留；两者会冲突。
+- **交付配置**：GSQ-RCO IQ3_S + PLE-Q8_0，`expert_cache = "auto"`、`kv = "int8"`、
+  `kv_resident = 32768`、2 槽 + DFlash2；与 12 GB 同源，只是专家缓存更宽裕。
+- **质量上限**：`UD-Q4_K_XL` 质量更高但体积大、offload 更多，16 GB 上 decode 会明显下降。
+- **最低要求**：A4000 16 GB、32 GB 以上 RAM、NVMe（PLE 直读依赖 SSD 带宽）。
+- **不建议**：在 16 GB 上同时追求全专家驻留与 PLE 驻留，两者会冲突。
+- `.strata` Compact 在显存上最贴合 16 GB，但需要 `strata-q4-lite` 引擎，不在当前交付范围。
 
 ### 8.4 性能预期
 
@@ -389,9 +398,10 @@ Qwen4 的 PLE/engram 表约 11.5 GB（IQ4_NL）或 21.76 GB（Q8_0），不能�
 
 ---
 
-## 9. 给本项目的目标修正
+## 9. 目标硬件
 
-- 最终目标从“RTX 3060 12GB”扩展为“**RTX A4000 16GB（sm_86）**”；3060 作为开发/低显存验证。
-- 二进制仍是 sm_86 + CUDA 11.4，不需要改 arch。
-- 16GB 让 GSQ-RCO IQ2_S/IQ3_XXS 更可行，但 PLE 外置仍是硬约束。
-- 建议在 A4000 到位后，用 `quant_quality.py` 补测 IQ3_S vs UD-Q4_K_XL，这是项目文档中“精度”结论的依据。
+- 生产目标：**RTX A4000 16 GB（sm_86）**；RTX 3060 12 GB 用于开发与低显存验证。
+- 二进制固定 `sm_86` + CUDA 11.4，两卡架构一致，不需要为 A4000 重新编译。
+- 16 GB 的余量用于更大的专家缓存与 2 槽并行；PLE 外置（`ple_io = "direct"`）是硬约束。
+- 待补测：A4000 上 IQ3_S 与 `UD-Q4_K_XL` 的精度/速度对比（`quant_quality.py`），
+  以及 `parallel = 2` 相对 1 槽的实际收益。

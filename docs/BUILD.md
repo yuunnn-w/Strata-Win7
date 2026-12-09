@@ -125,7 +125,7 @@ cargo +nightly build --release -Z build-std=std,panic_abort `
 
 ## 7.5 视觉编码器（strata-vision）
 
-0.1.0 的视觉使用 CPU 版 `strata-vision`（mmproj-BF16.gguf，own tower）：
+视觉输入使用 CPU 版 `strata-vision`（mmproj-BF16.gguf，own tower）：
 
 ```powershell
 .\tools\build-vision.ps1
@@ -162,4 +162,5 @@ cmake --build build\vision --target strata-vision -j 8
 .\tools\package.ps1 -EngineBuild build\engine -VisionExe build\vision\bin\strata-vision.exe -ShellExe shell\target\release\strata-server.exe -Out dist
 ```
 
-包内容见 `docs/ARCHITECTURE.md` 9.4。
+可选 `-MetadataDir <模型目录>` 附带 `expert-profile.bin` 与 `draft_vocab.bin`。
+包内容见 [ARCHITECTURE.md](ARCHITECTURE.md) §8 与 [CI.md](CI.md) §4.2。

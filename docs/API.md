@@ -51,6 +51,7 @@
 | `logprobs`、`top_logprobs` | bool/int | 当前版本不支持；请求会得到 400 `unsupported_parameter` |
 | `n` | int | 当前版本只支持 1 |
 | `response_format` | object | 只支持 `{"type":"text"}`；JSON 模式未实现，返回 400 |
+| `experimental_speed_projection` | bool | 未接（引擎的按请求 `cvec=0\|1` 尚未映射）；当前版本这个字段被忽略。固定启用控制向量请用 `[engine]` 参数，见 [ENGINE_PARAMS.md](ENGINE_PARAMS.md) §7 |
 
 消息内容可以是字符串，也可以是分段数组：`{"type":"text"}`、`{"type":"image_url","image_url":{"url":...}}`。
 

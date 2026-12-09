@@ -203,53 +203,88 @@ Rust 侧在 `strata-model.json` 的 `vision` 段配置；`strata-server` 启动/
 --no-fused-gr --gr-fp32-activations --gr-native-mmvf
 ```
 
-> 完整列表以 `strata-server --list-engine-params` 或内嵌引擎 `--help` 为准；本文只列分类和代表项。
+> 完整列表以 `strata-engine.exe --help` 为准；下面的分类覆盖上游 v0.2.29（engine 0.1.77）help 里的 175 个长选项。
 
-## 4. 参数注册表
+## 4. 参数可达性与核对
 
-构建时由 `tools/engine_params.py` 解析 `strata --help`，生成 `engine_params.json`：
+**没有“参数注册表”文件**：引擎的每一个 flag 都可达，靠的是 §2 的三层入口——类型化字段（编译期检查）、
+`[engine]` 表（键名转 `--kebab-case`，任意上游 flag 直接可用）、`extra_args` / `--engine-arg`（原样追加）。
 
-```json
-{
-  "engine": "strata",
-  "version": "0.1.77",
-  "flags": [
-    {"name": "--max-context", "takes_value": true, "default": "8192", "category": "context", "typed_in_shell": true}
-  ]
-}
-```
-
-命令：
+核对手段（都是本服务器已有的命令）：
 
 ```text
-strata-server --list-engine-params
-strata-server --list-engine-params --json
-strata-server --print-engine-help
-strata-server --print-effective-args
-strata-server --dry-run
+strata-server.exe --print-effective-args   # 打印最终传给引擎的 argv（路径已按配置目录解析），然后退出
+strata-server.exe --dry-run                # 同上，并列出使用的配置文件与关键路径
+strata-engine.exe --help                   # 上游当前的完整 flag 列表
 ```
 
-CI：
-- 上游新增 flag 未分类 → warning（透传仍可用）；
-- 类型化 flag 被上游删除 → 失败，需要更新 Rust 映射；
-- `--print-effective-args` 的 golden test 保证参数不丢失。
+上游换版本时的差异由 §1 的补丁/参数流程处理：`tools/upstream_check.py` 比对 `UPSTREAM.lock` 与上游
+release，漂移就让 CI 失败；类型化字段如果被上游删掉，`[engine]` 同名键仍会透传，但 Rust 映射需要更新。
 
 ## 5. 请求级参数
 
-OpenAI 请求里的 `temperature`、`top_p`、`top_k`、`seed`、`max_tokens`、`stop` 由 Rust 映射到 `GEN` 行；其余引擎级参数在启动时固定，不能按请求改变（除非引擎协议支持）。`--parallel` 时每个请求仍用同一组引擎参数。
+由 Rust 映射到 `GEN`/`BGEN` 行的请求字段：`temperature`、`top_p`、`top_k`、`min_p`、`seed`、
+`max_tokens`、`stop`、`presence/frequency_penalty`、`repeat_penalty`、`penalty_last_n`，
+以及 `reasoning_effort`（思考档位）、`tools`/`tool_calls`。
 
-## 6. 示例：A4000 16GB 的常用组合
+按请求可切换但**当前外壳未接**的引擎能力：
+
+| 引擎 | 说明 |
+|---|---|
+| `cvec=0|1` | 控制向量（实验性速度投影）按请求开关；见 §7 |
+| `logprobs` | 引擎有 `LP` 行，本外壳未接；请求里出现会得到 400 |
+| `hold` / `holdb` | 引擎协议支持的多轮保持；本外壳用会话缓存代替 |
+
+其余引擎参数在启动时固定，`--parallel` 时所有槽共用同一组参数。
+
+## 6. 示例：A4000 16 GB
+
+推荐用配置文件而不是长命令行：[`profiles/strata-16g.toml`](../profiles/strata-16g.toml) 已按 16 GB 调好，
+交付包根目录的 `strata.toml` 是同一份内容（路径相对各自目录解析）。
 
 ```powershell
-strata-server.exe --model-dir D:\models\qwen4 `
-  --engine-arg --expert-cache --engine-arg auto `
-  --engine-arg --ple-io --engine-arg ram `
-  --engine-arg --kv --engine-arg int8 `
-  --engine-arg --spec --engine-arg 2 `
-  --engine-arg --mtp --engine-arg D:\models\qwen4\mtp\rt `
-  --engine-arg --no-prefill-borrow `
-  --engine-env STRATA_SPEC_COST=1 `
-  --host 127.0.0.1 --port 8080
+strata-server.exe --config profiles\strata-16g.toml
 ```
 
-`--print-effective-args` 应显示这些参数按序到达引擎。
+临时覆盖个别引擎参数（会追加在配置文件之后）：
+
+```powershell
+strata-server.exe --config profiles\strata-16g.toml `
+  --engine-arg --expert-cache --engine-arg auto `
+  --engine-arg --kv --engine-arg int8 `
+  --engine-env STRATA_SPEC_COST=1
+```
+
+用 `--print-effective-args` 打印最终传给引擎的参数顺序，确认每一项都到达了引擎。
+Qwen4 没有 MTP 运行时：不要配 `--mtp`，需要投机解码时用 `draft = "dflash2"`（见
+[QWEN4_SUPPORT.md](QWEN4_SUPPORT.md)）。
+
+## 7. 控制向量（实验性速度投影）
+
+引擎支持 llama.cpp 的 control-vector 格式，q4_lite/Qwen4 几何同样支持：
+
+```toml
+[engine]
+control_vector_scaled = "qwen4-35b-cvec.gguf:1.0"   # 路径键，相对配置文件目录解析
+control_vector_layer_range = [8, 33]
+cvec_mode = "project"                                # add | project
+cvec_dir = "per-layer"                               # per-layer | single:L
+```
+
+启动日志会打印 `control vector mode = project, dir = per-layer, layers 8..33 (N steered)`，
+并把摘要放进 `INFO cvec=…`。加载器的校验（`engine/src/program/generate.cpp` 的
+`load_control_vectors`）：文件必须是 `general.architecture = controlvector`；每条
+`direction.<层>` 必须是 `n_embd` 个 f32（Qwen4 为 2,048）；超出模型层数的方向被忽略；
+`controlvector.model_hint` 与当前模型不符会打印警告。
+
+向量文件从哪来：
+
+- 上游自带 `terminal/data/experimental-speed-projection/`，只针对 **Qwen3.8-Flash-Next**
+  （2,560 维 / 47 层），**不能用于 Qwen4**（2,048 维 / 40 层）。
+- Qwen4-35B-A3B 的向量由社区提供，例如 `cxfcxf/qwen4-35b-cvec`（Apache-2.0，
+  2,048 维 / 层 8–33，专为 Strata 的 project 模式制作）。本项目不预置该文件；
+  需要时自行下载、核对 sha256，并按上面的参数配置。
+
+**当前外壳的状态**：参数透传可用（如上），但请求级 `cvec=0|1` 与 `experimental_speed_projection`
+字段尚未接入，`/metrics` 也不报告 `cvec`，因此网页里的“实验性速度投影”开关不会显示。
+要按请求切换或观测，需要实现这三项。

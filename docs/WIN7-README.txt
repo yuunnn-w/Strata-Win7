@@ -11,35 +11,51 @@ Requirements
 - Windows 7 SP1 x64
 - NVIDIA RTX 3060 12 GB or RTX A4000 16 GB (sm_86), driver 474.11
 - The CUDA 11.4 runtime DLLs shipped in this folder
+- About 38 GiB of model files and 32 GB or more of system RAM (the PLE table
+  is read from disk and does not stay in RAM)
 
 Quick start
 -----------
 1. Keep this folder together: strata-server.exe, strata-engine.exe,
    strata-vision.exe, web/, the CUDA DLLs and strata.toml.
-2. Put the model files in this same folder (or edit strata.toml to point at
-   them):
+2. The model files live in this folder:
      trunk40.gguf          the 40-block trunk view (GSQ-RCO IQ3_S)
+     pack-trunk40/         the native pack (index, dense blobs, ...)
      ple-Q8_0.gguf         the PLE table at Q8_0 (21.76 GB)
-     pack-trunk40/         the native pack (index.txt, dense.bin, ...)
-     expert-profile.bin    optional expert-cache profile
-     mmproj-BF16.gguf      optional, for pictures
-   All engine paths in strata.toml are relative to this file, so the folder can
-   be moved as a whole.
-3. Run:
-     strata-server.exe
+     expert-profile.bin    expert-cache profile (40 layers x 256 experts)
+     mmproj-BF16.gguf      image encoder weights (needed for picture input)
+     qwen4-35b-a3b-dflash2.q4_0-selq4.pack, draft_vocab.bin
+                           the DFlash2 drafter, used on the 12 GB and 16 GB profiles
+   All paths in strata.toml are relative to that file, so the folder can be
+   moved as a whole.
+3. Pick the configuration for your card and run it:
+     start.bat              the default, sized for 16 GB
+     start-16g.bat          RTX A4000 16 GB
+     start-12g.bat          RTX 3060 12 GB (development reference)
+     start-8g.bat           8 GB cards
+     start-6g.bat           6 GB cards
+   Each one is a two-line script: strata-server.exe --config profiles\strata-XXg.toml
 4. Open:
-     http://127.0.0.1:8080/            chat
-     http://127.0.0.1:8080/monitor.html monitoring
+     http://127.0.0.1:8080/            chat (Chinese by default; About > Settings
+                                       switches the language)
+     http://127.0.0.1:8080/monitor.html  request log and hardware monitor
      http://127.0.0.1:8080/health      health
    OpenAI clients use http://127.0.0.1:8080/v1.
 
 Notes
 -----
-- Native (IQ) packs need engine arg --spec 2 (already set in strata.toml).
+- Native (IQ) packs need engine arg --spec >= 2; the profiles use --spec 8 with
+  the DFlash2 drafter on 12 GB and 16 GB, and --spec 2 without it on 6/8 GB.
+- Picture input needs both the engine flag --vision (no argument, already set)
+  and the [vision] section pointing at strata-vision.exe + mmproj-BF16.gguf;
+  both are on in every profile.
 - The server binds to 127.0.0.1 by default. If you expose it to the network,
   set an API key (--api-key, [server] api_keys, or api_key_env).
-- Engine stderr goes to logs/engine.log next to the executables.
+- Engine stderr goes to logs/engine.log next to the executables; the sessions/
+  folder holds the conversation spill and can be deleted when the server is down.
 - Keep cudart64_110.dll, cublas64_11.dll and cublasLt64_11.dll beside the exe.
+- SHA256SUMS lists every shipped file; check it with sha256sum -c SHA256SUMS.
+  logs/ and the contents of sessions/ are runtime output and are not listed.
 
 License
 -------
