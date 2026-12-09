@@ -70,7 +70,7 @@ Get-Content patches/series | ForEach-Object { git -C vendor/strata apply "patche
 
 ```toml
 [model]
-name = "qwen4-35b-a3b"
+name = "qwen4-35b-a3b-gsq-iq3s"
 dir = "."
 tokenizer_gguf = "trunk40.gguf"
 
@@ -78,7 +78,7 @@ tokenizer_gguf = "trunk40.gguf"
 pack = "pack-trunk40"
 native = "trunk40.gguf"
 native_dense_gguf = "trunk40.gguf"
-ple_gguf = "shard2.gguf"
+ple_gguf = "ple-Q8_0.gguf"
 expert_profile = "expert-profile.bin"
 expert_cache = "auto"
 prefill = 4096
@@ -100,13 +100,16 @@ mmproj = "mmproj-BF16.gguf"
 
 ## 模型
 
-0.1.0 支持 Qwen4-35B-A3B 的 GGUF 量化（Unsloth UD 系列、ISTA-DASLab GSQ-RCO），需要先做一次离线转换：
+0.1.0 支持 Qwen4-35B-A3B 的 GGUF 量化（Unsloth UD 系列、ISTA-DASLab GSQ-RCO），需要先做一次离线转换。
+交付包选用 **GSQ-RCO IQ3_S + PLE-Q8_0**：
 
 ```bash
-python terminal/tools/qwen4_split_gguf.py --gguf shard1.gguf --out trunk40.gguf
+python terminal/tools/qwen4_split_gguf.py   --gguf Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf --out trunk40.gguf
 python terminal/tools/iq_pack.py --gguf trunk40.gguf --out pack-trunk40 --compat-bf16
 python terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256 --out expert-profile.bin
 ```
+
+PLE 表使用 `Qwen4-35B-A3B-PLE-Q8_0.gguf`（21.76 GB）。
 
 量化选择、显存估算与 A4000 16 GB 的建议见 [`docs/QWEN4_SUPPORT.md`](docs/QWEN4_SUPPORT.md)。`.strata` 官方格式与 `strata-q4-lite` 引擎在 0.2.0 分支计划中。
 

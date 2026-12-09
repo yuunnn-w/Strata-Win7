@@ -1,7 +1,7 @@
 //! `strata-server`: OpenAI-compatible HTTP in front of the patched Strata engine.
 
 use strata_server::engine::EngineKind;
-use strata_server::{config, engine, routes, state};
+use strata_server::{config, engine, routes};
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

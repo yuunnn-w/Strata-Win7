@@ -348,7 +348,8 @@ python terminal/tools/quant_quality.py compare q8_0.tsv q4kxl.tsv --segments
 - 上游对 BF16 的数据可作锚点：UD-IQ3_XXS 0.0337 / 96.44% top-1，UD-Q8_K_XL 0.0120 / 97.97%。
   本表是“对 Q8”，绝对值不可与上游直接比，只用于同表排序。
 - 结论：**没有统计显著的赢家**；Unsloth 的 mean KL 略低、空间效率更好，GSQ 的 top-1 略高。
-  A4000 16 GB 上优先 UD-IQ3_XXS（约 17.5 GB）；要更多上下文/缓存余量可选 UD-IQ2_M（约 15.4 GB）。
+- **交付选型：GSQ-RCO IQ3_S + PLE-Q8_0**（top-1 92.1% 最高，关键 token 误差更低）；
+  UD-IQ3_XXS 是 mean KL 最低的备选，要省空间可选 UD-IQ2_M。
 
 ---
 

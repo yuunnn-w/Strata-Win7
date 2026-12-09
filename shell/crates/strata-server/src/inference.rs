@@ -39,7 +39,7 @@ impl Sampling {
         if let Some(p) = self.top_p.filter(|p| *p < 1.0) {
             keys.push(("top_p".into(), py_float(p)));
         }
-        if let Some(k) = self.top_k.filter(|k| *k >= 0) {
+        if let Some(k) = self.top_k {
             // The engine's sampled path keeps at most 64 candidates: 0 ("off") and wider lists get all.
             keys.push(("top_k".into(), if (1..=64).contains(&k) { k } else { 64 }.to_string()));
         }

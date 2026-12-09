@@ -113,7 +113,6 @@ pub fn spawn_generation(
                 return;
             }
         };
-        let client = guard.client.as_mut().expect("acquire guarantees a client");
         let prompt_text = settings.prompt_text.clone();
         let mut keys = settings.sampling.engine_keys();
         for path in &settings.image_paths {
@@ -361,9 +360,6 @@ fn started_at(instant: Instant) -> f64 {
     now - instant.elapsed().as_secs_f64()
 }
 
-fn splitter_calls(splitter: &StreamSplitter) -> bool {
-    !splitter.calls.is_empty()
-}
 
 async fn emit(tx: &mpsc::Sender<OutEvent>, stop: &mut StopMatcher, item: StreamItem) -> bool {
     match item {

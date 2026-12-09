@@ -81,8 +81,6 @@ fn all_fifteen_golden_strings() {
                         .find(|((_, a), (_, b))| a != b)
                         .map(|((i, _), _)| i)
                         .unwrap_or(got.len().min(want.len()));
-                    let gb = &got.as_bytes()[at.saturating_sub(6)..(at + 10).min(got.len())];
-                    let wb = &want.as_bytes()[at.saturating_sub(6)..(at + 10).min(want.len())];
                     failures.push(format!(
                         "{name}: first difference at {at} (got {} bytes, want {})
   got: {:?}

@@ -191,14 +191,6 @@ fn as_text(value: &Value) -> String {
     }
 }
 
-fn content_text(content: &Value) -> Option<String> {
-    match content {
-        Value::Null => None,
-        Value::String(s) => Some(s.clone()),
-        _ => Some(python_json(content)),
-    }
-}
-
 /// The reference encoder's view of the messages: `developer` → `system`, `reasoning` →
 /// `reasoning_content`, reasoning dropped before the last user turn when `preserve_thinking` is off,
 /// and text-only tool results sorted to match their call order.

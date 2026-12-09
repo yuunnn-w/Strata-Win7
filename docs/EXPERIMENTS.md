@@ -103,7 +103,10 @@
   对五个模型一致；专家和 PLE 字节不变。
 
 结论：**没有统计显著的赢家**。Unsloth 的 mean KL 略低、空间效率更好；GSQ 的 top-1 略高。
-A4000 16 GB 上优先 UD-IQ3_XXS（约 17.5 GB）或 UD-IQ2_M（约 15.4 GB）；GSQ IQ3_S 作为 top-1 备选。
+
+**交付选型（2026-12-09）**：最终采用 **GSQ-RCO IQ3_S + PLE-Q8_0**。理由：top-1 92.1% 最高，
+关键 token 的误差更低；mean KL 0.0868 略高于 UD-IQ3_XXS 的 0.0777，但配对差异不显著。
+交付包已切换到该权重（`trunk40.gguf` 16.13 GB + `pack-trunk40/` 1.88 GB + `ple-Q8_0.gguf` 21.76 GB）。
 
 ## 已知限制
 
