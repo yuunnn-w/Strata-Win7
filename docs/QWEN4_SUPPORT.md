@@ -120,7 +120,7 @@ python tools/make_profile.py --no-base --n-layer 40 --n-expert 256
   # 然后 --mtp mtp/rt --spec 4
   ```
   GSQ-RCO 文件自带 `blk.40`（Q4_K，0.49 GB），可用 `qwen4_mtp_rt.py --experts native` 打包；推荐 `--spec 3`。
-- **DFlash2**：NVIDIA `sm_75+` 可选（Qwen4 的 `RadixArk/Qwen4-35B-A3B-Dflash2`，405.4 MB / 222.7 MB pack），默认仍是 MTP；`--spec 6 --draft-conf 0.35`，约 1.2 GiB 额外显存。12GB sm_86 有测量（上游报告），但会挤压 expert cache。
+- **DFlash2**：NVIDIA `sm_75+` 可选（`RadixArk/Qwen4-35B-A3B-Dflash2`，405.4 MB / 222.7 MB pack），默认仍是 MTP；`--spec 6 --draft-conf 0.35`，约 0.9 GiB 额外显存。12 GB 实测 52 → 68.4 tok/s，但 expert cache 少约 4.6%；需要 `--draft-tap block-input` 和 `draft_vocab.bin`。见 `docs/EXPERIMENTS.md`。
 - **无 MTP 也能跑**：`--spec 2` 的 lookup drafting 可用，只是速度低一些。
 
 ### 2.6 KV 缓存格式

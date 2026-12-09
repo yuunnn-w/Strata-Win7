@@ -108,6 +108,33 @@
 关键 token 的误差更低；mean KL 0.0868 略高于 UD-IQ3_XXS 的 0.0777，但配对差异不显著。
 交付包已切换到该权重（`trunk40.gguf` 16.13 GB + `pack-trunk40/` 1.88 GB + `ple-Q8_0.gguf` 21.76 GB）。
 
+## DFlash2（Qwen4，RTX 3060 12 GB 实测）
+
+Qwen4 的 DFlash2 **不是不可用**；它需要单独的 draft pack，且服务端配置此前有一个路径解析 bug。
+
+- 草稿模型：`RadixArk/Qwen4-35B-A3B-Dflash2`（790 MB BF16）→
+  `dflash2_pack.py --q4_0 --q4_0-selector` → **222.7 MB** pack。
+- 引擎参数：`--draft dflash2 --draft-model <pack> --draft-tap block-input --mtp-draft-vocab <draft_vocab.bin> --spec 6 --draft-conf 0.35`。
+- 之前“用不了”的两个原因：
+  1. `draft = "dflash2"` 被配置层当成了路径，实际传成 `--draft <configdir>/dflash2`，引擎报
+     `--draft takes mtp, dflash2 or auto`；已修复（`draft` 是 kind，`draft_model`/`mtp_draft_vocab` 才是路径）。
+  2. 没有 `draft_vocab.bin`；即使有 pack，引擎也会拒绝启动。
+- CUDA 11.4 不是阻塞项：`dflash2.cu` 在补丁 0004 后编译成功（`dflash2.cu.obj` 存在），
+  交付的 `strata-engine.exe` 实际加载了 drafter；`dflash2_absent.cpp` 只是可选的 no-DFlash2 profile，未启用。
+
+实测（同一 128-token 中文回答，thinking off）：
+
+| 配置 | 解码 | expert cache | drafter 显存 |
+|---|---:|---:|---:|
+| `--spec 2` lookup | 52.0 tok/s | 5,563 slots | 0 |
+| DFlash2, `--spec 6` | **68.4 tok/s** | 5,307 slots | 399 MiB + 170 MiB head + 338 MiB buffers |
+
+- DFlash2 用约 0.9 GiB 显存换 +31% 解码；12 GB 上仍净赚，但 expert cache 少约 4.6%。
+- 引擎日志提示：在 12 GB NVIDIA 卡上 MTP drafter 在多数测量中更快（code prompt、窗口 6 约 +3%）；
+  Qwen4 的 MTP 运行时尚未支持，所以 DFlash2 是当前唯一可用的投机解码路径。
+- 6/8 GB 不建议默认开（expert cache 太小，可能得不偿失）；16 GB 建议作为可选优化并实测。
+- 多槽：引擎支持每槽 drafting；当前 Rust server 仍是串行，真正多槽要等服务器改造。
+
 ## 已知限制
 
 - Win7 真机尚未执行；导入表与 API 审计已完成。

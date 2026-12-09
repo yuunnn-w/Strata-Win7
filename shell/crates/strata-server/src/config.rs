@@ -192,7 +192,7 @@ const ENGINE_PATH_KEYS: &[&str] = &[
     "expert_profile",
     "expert_profile_save",
     "mtp",
-    "draft",
+    "mtp_draft_vocab",
     "draft_model",
     "adapter",
     "lora",
@@ -339,6 +339,21 @@ prefill = 4096
         assert!(argv.contains(&"C:/abs/trunk40.gguf".to_string()), "{argv:?}");
         assert!(argv.contains(&"D:/delivery/m.strata".to_string()), "{argv:?}");
         assert!(argv.contains(&"4096".to_string()));
+    }
+
+    #[test]
+    fn draft_is_a_kind_not_a_path() {
+        let cfg: FileConfig = toml::from_str(r#"
+[engine]
+draft = "dflash2"
+draft_model = "qwen4.pack"
+"#).unwrap();
+        let mut cfg = cfg;
+        cfg.base_dir = PathBuf::from("D:/delivery");
+        let argv = cfg.engine_argv();
+        assert!(argv.contains(&"dflash2".to_string()), "{argv:?}");
+        assert!(!argv.contains(&"D:/delivery/dflash2".to_string()), "{argv:?}");
+        assert!(argv.contains(&"D:/delivery/qwen4.pack".to_string()), "{argv:?}");
     }
 
     #[test]
