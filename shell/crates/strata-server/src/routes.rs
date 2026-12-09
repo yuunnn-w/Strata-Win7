@@ -90,7 +90,7 @@ fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
 
 fn engine_health(state: &AppState) -> EngineHealth {
     let st = state.engine.state();
-    let info_version = None;
+    let info_version = state.engine.version();
     EngineHealth {
         mode: "gguf",
         state: match st {
@@ -181,7 +181,7 @@ async fn props(State(state): State<Arc<AppState>>) -> Json<PropsResponse> {
         context: state.settings.ctx,
         server_version: env!("CARGO_PKG_VERSION"),
         strata_version: crate::UPSTREAM_VERSION,
-        engine_version: None,
+        engine_version: state.engine.version(),
         cuda: "11.4",
         arch: "sm_86",
         thinking: true,
@@ -282,10 +282,13 @@ async fn metrics_body(state: &AppState) -> serde_json::Value {
             "kind": state.settings.engine_kind.as_str(),
         },
         "live": {
-            "state": if active > 0 { "generating" } else if loaded { "idle" } else { "unloaded" },
+            "state": if active > 0 && !loaded { "starting" } else if active > 0 { "generating" } else if loaded { "idle" } else { "unloaded" },
             "queued": (state.settings.max_queue - state.queue.available_permits()) as u64,
-            "phase": if active > 0 { "decode" } else { "idle" },
-            "elapsed_s": state.started.elapsed().as_secs_f64(),
+            "phase": if active == 0 { "idle" } else if !loaded { "loading" } else if state.metrics.active_tokens.load(Ordering::Relaxed) == 0 { "prefill" } else { "decode" },
+            "generated": state.metrics.active_tokens.load(Ordering::Relaxed),
+            "max_tokens": state.metrics.active_max.load(Ordering::Relaxed),
+            "tok_s": live_tok_s(state),
+            "elapsed_s": live_elapsed_s(state),
         },
         "requests": requests,
         "totals": {
@@ -303,6 +306,29 @@ async fn metrics_body(state: &AppState) -> serde_json::Value {
         "conversation_cache": {"enabled": false},
         "metrics": m,
     })
+}
+
+fn live_elapsed_s(state: &AppState) -> f64 {
+    let started = state.metrics.active_started_ms.load(Ordering::Relaxed);
+    if started == 0 {
+        return 0.0;
+    }
+    (now_unix() as f64 * 1000.0 - started as f64) / 1000.0
+}
+
+fn live_tok_s(state: &AppState) -> f64 {
+    let started = state.metrics.active_started_ms.load(Ordering::Relaxed);
+    if started == 0 {
+        return 0.0;
+    }
+    let now = now_unix() as f64 * 1000.0;
+    let secs = (now - started as f64) / 1000.0;
+    let tokens = state.metrics.active_tokens.load(Ordering::Relaxed) as f64;
+    if secs > 0.05 {
+        tokens / secs
+    } else {
+        0.0
+    }
 }
 
 async fn prometheus(State(state): State<Arc<AppState>>, headers: HeaderMap) -> axum::response::Response {

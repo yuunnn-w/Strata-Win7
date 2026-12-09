@@ -127,6 +127,12 @@ pub fn spawn_generation(
             prefill_only: false,
         };
         let started = Instant::now();
+        state.metrics.active_tokens.store(0, std::sync::atomic::Ordering::Relaxed);
+        state.metrics.active_max.store(settings.max_new as u64, std::sync::atomic::Ordering::Relaxed);
+        state.metrics.active_started_ms.store(
+            (started_at(started) * 1000.0) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if let Err(e) = client.send(&request).await {
             state.engine.note_dead(&e).await;
             let _ = tx
@@ -161,6 +167,7 @@ pub fn spawn_generation(
                         tracing::debug!(id, token = ?tokenizer.token(id), special = tokenizer.is_special(id), "token");
                     }
                     completion_tokens += 1;
+                    state.metrics.active_tokens.store(completion_tokens, std::sync::atomic::Ordering::Relaxed);
                     let text = tokenizer.decode_incremental(&[id], &mut pending_utf8, false);
                     for item in splitter.push(&text) {
                         match &item {
@@ -251,6 +258,7 @@ pub fn spawn_generation(
             }
         }
 
+        state.metrics.active_started_ms.store(0, std::sync::atomic::Ordering::Relaxed);
         if let Some(path) = settings.embeddings.clone() {
             let _ = tokio::fs::remove_file(path).await;
         }

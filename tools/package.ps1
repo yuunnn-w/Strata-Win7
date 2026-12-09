@@ -28,6 +28,7 @@ Copy-Item "NOTICE" $stage
 Copy-Item "docs\WIN7-README.txt" $stage -ErrorAction SilentlyContinue
 Copy-Item "examples\strata-model.example.json" $stage
 Copy-Item "strata.toml" $stage
+Copy-Item "start.bat" $stage
 Copy-Item "web" $stage -Recurse
 
 # SHA256SUMS

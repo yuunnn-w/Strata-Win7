@@ -126,6 +126,10 @@ pub struct Metrics {
     pub cancelled: AtomicU64,
     pub rejected: AtomicU64,
     pub active: AtomicU64,
+    /// Live request progress for /metrics: tokens so far, the cap, and the start (unix ms).
+    pub active_tokens: AtomicU64,
+    pub active_max: AtomicU64,
+    pub active_started_ms: AtomicU64,
 }
 
 #[derive(Debug, Clone, Serialize)]

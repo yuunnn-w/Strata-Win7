@@ -75,6 +75,7 @@ pub struct EngineSupervisor {
     inner: Arc<Mutex<Inner>>,
     state: AtomicU8,
     restarts: std::sync::Mutex<Vec<Instant>>,
+    version: std::sync::Mutex<Option<String>>,
     /// `/load` and the first request must not race each other into two spawns.
     spawn: Arc<Mutex<()>>,
 }
@@ -89,6 +90,7 @@ impl EngineSupervisor {
             })),
             state: AtomicU8::new(EngineState::Unloaded.as_u8()),
             restarts: std::sync::Mutex::new(Vec::new()),
+            version: std::sync::Mutex::new(None),
             spawn: Arc::new(Mutex::new(())),
         })
     }
@@ -124,6 +126,9 @@ impl EngineSupervisor {
         self.state.store(EngineState::Loading.as_u8(), Ordering::Relaxed);
         match EngineClient::spawn(&self.cfg).await {
             Ok(client) => {
+                if let Some(v) = client.info().get("engine") {
+                    *self.version.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
+                }
                 self.state.store(EngineState::Ready.as_u8(), Ordering::Relaxed);
                 guard.last_error = None;
                 guard.client = Some(client);
@@ -170,6 +175,11 @@ impl EngineSupervisor {
     pub async fn load(self: &Arc<Self>) -> Result<(), EngineError> {
         let _guard = self.acquire().await?;
         Ok(())
+    }
+
+    /// The engine's `INFO engine=<version>`, once it has started.
+    pub fn version(&self) -> Option<String> {
+        self.version.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn exe(&self) -> &PathBuf {
