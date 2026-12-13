@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B 在 Strata 中的支持现状
 
-本文根据上游 `v0.2.29` / engine `0.1.77` 的文档与源码整理，是模型与量化选型的依据。
+本文根据上游 `v0.2.30` / engine `0.1.79` 的文档与源码整理，是模型与量化选型的依据。
 文中的 `docs/…`、`terminal/…`、`engine/…` 指**上游 Strata 仓库**的路径，本项目的文件在 `Strata-Win7/` 下。
 
 结论先说：**支持，但分两条引擎/格式路径；GGUF 需要转换，`.strata` 原生包需要另一个引擎。**
@@ -166,6 +166,13 @@ python tools/make_profile.py --no-base --n-layer 40 --n-expert 256
 | Ultra | 28,078,309,376 | 28.08 GB | 32 GB+ |
 
 **PLE/engram 表是单独的 GGUF**：`Qwen4-35B-A3B-PLE-Q4.gguf`（11.52 GB）或 `-PLE-Q8_0.gguf`（21.76 GB）。MTP drafter 也是单独的 `Qwen4-35B-A3B-MTP.strata`。所以 Compact 的 11.49 GB **不包含** PLE；总磁盘约 11.49 + 11.52 = 23 GB（再加 MTP）。A4000 16GB 上 PLE 应放 RAM/SSD，不能全放 VRAM。
+
+上游 v0.2.30 起另有 **v3（Q4S v6 布局）**：`Qwen4-35B-A3B-Compact-v3.strata`（15,262,613,504 B ≈ 15.26 GB）
+与 `Qwen4-35B-A3B-Balanced-v3.strata`（24,869,666,816 B ≈ 24.87 GB）。v3 默认走**主 `strata` 引擎**
+（dense 半由 `terminal/tools/qwen4_strata_to_gguf.py` 转成 GGUF、专家原位读取，参数见
+`qwen4_family.main_engine_args`），v2 文件继续走 `strata-q4-lite`。本项目实测 Compact-v3 的
+KL/top-1 与磁盘占用均不如交付的 GSQ-RCO IQ3_S（见 [EXPERIMENTS.md](EXPERIMENTS.md)），
+因此 `.strata` 仍不在交付范围。
 
 ### 3.2 `strata-q4-lite` 引擎
 

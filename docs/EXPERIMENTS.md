@@ -15,7 +15,7 @@
 | MSVC | VS2019 Build Tools 16.11 / 14.29.30133 |
 | CMake / Ninja | 4.4.5 / 独立副本 |
 | Rust | stable + `nightly-2026-11-28`（`-Z build-std`，Win7 目标） |
-| 上游 | Strata v0.2.29，commit `3f72fa2`，engine 0.1.77 |
+| 上游 | Strata v0.2.30，commit `68d642db5`，engine 0.1.79（此前为 v0.2.29 / 0.1.77） |
 
 ## 构建
 
@@ -116,6 +116,37 @@ cargo test --workspace --locked      # 6 协议 / 2 chat / 13 协议解析 / 13 
 **交付选择 GSQ-RCO IQ3_S + PLE-Q8_0**：top-1 最高（关键 token 误差更低），mean KL 的差异不显著。
 对应文件：`trunk40.gguf` 16.13 GB + `pack-trunk40/` 1.88 GB + `ple-Q8_0.gguf` 21.76 GB。
 
+## 上游 v0.2.30 升级验证（RTX 3060 12 GB，同一 GSQ 权重）
+
+- 引擎 0.1.77 → 0.1.79：同一 GSQ-RCO IQ3_S、同一 c1 测量条件（`--expert-cache 1
+  --expert-cache-cpu-order`），两段文本各 128 个前缀位置的 logits 与 0.1.77 **逐位一致**
+  （KL = 0、top-1 100%）。
+- 稳态解码 A/B（DFlash2 spec=8，"快速排序"代码 prompt，256 tokens，预热后 3 次）：
+  0.1.77 平均 **128.3 tok/s**（125.3 / 126.7 / 133.0），0.1.79 平均 **137.0 tok/s**
+  （141.9 / 133.4 / 135.7），约 **+7%**。
+- 视觉：监控页截图问答 prompt 308 tokens，描述正确；`/health.images = true`。
+- Win7 导入审计：`strata-engine.exe` / `strata-device.exe` 均 0 findings；
+  `strata-vision` 上游源码未变（diff 为空），沿用既有二进制。
+
+## 官方 .strata Compact-v3 与交付权重的精度对比（engine 0.1.79）
+
+方法与"量化选择"一节相同：Q8 c1 参考、两段文本各 127 个 next-token 位置。
+Compact-v3 走上游 v0.2.30 的主路线：`qwen4_strata_to_gguf.py`（`Q4S_ROT=0`）把 dense 半转成 GGUF、
+路由专家留在 `.strata` 原位（Q4S v6），`iq_pack --compat-bf16` + `qwen4_strata_pack_fix --q4s`，
+PLE 与交付臂共用同一张 Q8_0 表。GSQ 臂用交付权重在同一引擎重跑，数值与上表完全一致
+（0.0868 / 92.1%），对比有效。
+
+| 权重 | KL(ref‖model) 文本 A / B | 合计 KL | bits/token | top-1 vs Q8 |
+|---|---:|---:|---:|---:|
+| GSQ-RCO IQ3_S（交付） | 0.1155 / 0.0581 | **0.0868** | 0.125 | **92.13%** |
+| 官方 Compact-v3（Q4S v6） | 0.1791 / 0.1076 | **0.1433** | 0.207 | 87.01% |
+
+- 配对差（Compact − GSQ）= **+0.0565 nats**，95% bootstrap CI [0.0340, 0.0796]；254 个位置中仅 68 个 Compact 更好。
+- 磁盘占用（不含 PLE）：Compact-v3 = `.strata` 15.26 GB + dense GGUF 3.59 GB + pack 约 1.8 GB ≈ **20.6 GB**；
+  GSQ = trunk 16.13 GB + pack 1.88 GB = **18.01 GB**。Compact-v3 既更不准也不更小。
+- 上游 README 的 v2 Compact top-1 89.3% 是对 BF16、36 条生成式 prompt 的另一套测量，不能与上表直接比较。
+- 结论：**继续交付 GSQ-RCO IQ3_S + PLE-Q8_0**。Compact-v3 仅作实验保留在 `D:/models/compact-v3/`，不进交付包。
+
 ## 多槽并行（RTX 3060 12 GB）
 
 引擎用 `--batch N`；服务器按槽发 `BGEN`、收 `BT`/`BDONE`，提示词逐个准入、槽内解码并行。
@@ -214,6 +245,6 @@ cd 交付包 ; sha256sum -c SHA256SUMS        # 95 个文件全部 OK
 | Windows 7 SP1 真机运行 | 未做（导入表与 API 审计已通过） |
 | RTX A4000 16 GB（`parallel = 2`、256K） | 未做 |
 | 6 GB / 8 GB 实机（含 Win7 8 GB 测试机） | 未做，配置按预算推算 |
-| `.strata`（Compact/Balanced/Ultra）权重 | Balanced 在 12 GB 上实测后放弃（专家驻留仅 35.6%）；Compact 未下载；q4-lite 引擎不在交付范围 |
+| `.strata`（Compact/Balanced/Ultra）权重 | Compact-v3 已按主路线实测，精度与体积均不如交付权重（见上节）；Balanced 在 12 GB 上实测后放弃（专家驻留仅 35.6%）；q4-lite 引擎不在交付范围 |
 | 控制向量 / 实验性速度投影 | 引擎与配置可透传，但本项目的请求级开关与 `cvec` 观测未接；见 [ENGINE_PARAMS.md](ENGINE_PARAMS.md) |
 | GPU 监控在没有 NVIDIA 驱动的机器上 | 相应卡片显示 `—`，`hardware_static.gpu_note` 说明原因 |
