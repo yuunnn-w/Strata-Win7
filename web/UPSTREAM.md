@@ -2,8 +2,13 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.29, commit `3f72fa282604d2405e00a73c928c5076bc0c0df0`). The page is served by our Rust
+v0.2.30, commit `68d642db54d4e41054f74ff09d9d173dbcaa446d`). The page is served by our Rust
 server at `/` and `/monitor.html`, with its assets under `/web/`.
+
+The v0.2.30 upstream fixes are merged into the maintained pages: the one-token decode-rate guard
+on the Monitor cards (#8545), the About speculation row that no longer prints a count for a
+word-valued `spec` (#8052), the unreadable-picture turn returning to the composer with a toast
+(#8447, keyed on this server's `error.code = invalid_image`), and `.mq4/.mq5/.mqh` attachments.
 
 ## What Strata-Win7 changes
 
