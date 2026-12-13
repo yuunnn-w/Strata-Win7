@@ -1,5 +1,5 @@
 Subject: strata-q4-lite (Qwen4 .strata engine) on CUDA 11.4 and MSVC 19.29
-Upstream-Area: engine/src/q4lite (CMakeLists, q4_engine.cu, q4_mtp.cu, q4_qsa_bw.cu, q4_serve_batch.hpp), engine/include/strata/cuda (cuda11_compat.hpp, fp8_soft.hpp)
+Upstream-Area: engine/src/q4lite (CMakeLists, q4_qsa_bw.cu, q4_serve_batch.hpp), engine/include/strata/cuda (fp8_soft.hpp)
 Guard: CUDART_VERSION < 12000 / CUDART_VERSION < 11080 / Q4LITE_WIN7_COMPAT
 Why: The 0.2.0 engine uses CUDA 12 APIs (3-arg cudaGraphInstantiate), CUDA 11.8's cuda_fp8.h,
      nvcc-only launch syntax in a header a host compiler also includes, and a function-local struct
@@ -70,13 +70,13 @@ index 000000000..0b75df493
 +
 +#endif
 diff --git a/engine/src/q4lite/CMakeLists.txt b/engine/src/q4lite/CMakeLists.txt
-index 99c2cb75b..88302dc0e 100644
+index 702c60228..118aa3447 100644
 --- a/engine/src/q4lite/CMakeLists.txt
 +++ b/engine/src/q4lite/CMakeLists.txt
-@@ -217,3 +217,15 @@ add_test(NAME q4_mtp_reserve_test COMMAND q4_mtp_reserve_test)
- add_executable(q4_mtp_q4math_test ${engine_root}/tests/q4lite/q4_mtp_q4math_test.cpp)
- target_include_directories(q4_mtp_q4math_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
- add_test(NAME q4_mtp_q4math_test COMMAND q4_mtp_q4math_test)
+@@ -265,3 +265,15 @@ if(NOT Q4LITE_HIP)
+   set_target_properties(test_pr24_prefill PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
+   add_test(NAME test_pr24_prefill COMMAND test_pr24_prefill)
+ endif()
 +
 +# --- Strata-Win7: CUDA 11.4 host-side compatibility -------------------------------------------
 +# The CUDA 12 launch-attribute types live in cuda11_compat.hpp; nvcc gets them with --pre-include,
@@ -89,68 +89,6 @@ index 99c2cb75b..88302dc0e 100644
 +  # This project does not set /EHsc; MSVC 19.29 needs it for std::construct_at in the STL headers.
 +  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHsc>")
 +endif()
-diff --git a/engine/src/q4lite/q4_engine.cu b/engine/src/q4lite/q4_engine.cu
-index 06d3cbde3..e65b1f88a 100644
---- a/engine/src/q4lite/q4_engine.cu
-+++ b/engine/src/q4lite/q4_engine.cu
-@@ -1695,7 +1695,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
-                             ok = false;
-                         } else {
-                             cudaGraphExec_t ge = nullptr;
--                            e = cudaGraphInstantiate(&ge, g, 0);
-+                            e = cudaGraphInstantiateWithFlags(&ge, g, 0);
-                             cudaGraphDestroy(g);
-                             if (e != cudaSuccess) { err = std::string("tree graph instantiate: ") + cudaGetErrorString(e); ok = false; }
-                             else { I.gtree[tkey] = ge; tstate = 2; }
-@@ -1848,7 +1848,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
-             cudaGraph_t g = nullptr;
-             cudaError_t e = cudaStreamEndCapture(s, &g);
-             if (!bok || e != cudaSuccess) { if (g) cudaGraphDestroy(g); if (e != cudaSuccess) err = std::string("window graph end: ") + cudaGetErrorString(e); return false; }
--            e = cudaGraphInstantiate(&ge, g, 0);
-+            e = cudaGraphInstantiateWithFlags(&ge, g, 0);
-             cudaGraphDestroy(g);
-             if (e != cudaSuccess) { err = std::string("window graph instantiate: ") + cudaGetErrorString(e); return false; }
-             return true;
-@@ -1909,7 +1909,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
-                 cudaGraph_t g = nullptr;
-                 cudaError_t e = cudaStreamEndCapture(s, &g);
-                 if (!bok || e != cudaSuccess) { if (g) cudaGraphDestroy(g); if (e != cudaSuccess) err = std::string("graph end: ") + cudaGetErrorString(e); return false; }
--                e = cudaGraphInstantiate(&gxv[seg], g, 0);
-+                e = cudaGraphInstantiateWithFlags(&gxv[seg], g, 0);
-                 cudaGraphDestroy(g);
-                 if (e != cudaSuccess) { err = std::string("graph instantiate: ") + cudaGetErrorString(e); return false; }
-             }
-@@ -2070,7 +2070,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
-                     return false;
-                 }
-                 cudaGraphExec_t ge = nullptr;
--                e = cudaGraphInstantiate(&ge, g, 0);
-+                e = cudaGraphInstantiateWithFlags(&ge, g, 0);
-                 cudaGraphDestroy(g);
-                 if (e != cudaSuccess) { err = std::string("batch graph instantiate: ") + cudaGetErrorString(e); return false; }
-                 I.gbatch[bkey] = ge;
-@@ -2383,7 +2383,7 @@ bool Q4Engine::spec_commit_keep(int keep, int next_tok, std::string& err) {
-         cudaGraph_t g = nullptr;
-         cudaError_t e = cudaStreamEndCapture(s, &g);
-         if (!bok || e != cudaSuccess) { if (g) cudaGraphDestroy(g); if (e != cudaSuccess) err = std::string("commit graph end: ") + cudaGetErrorString(e); return false; }
--        e = cudaGraphInstantiate(&I.gcomS[N], g, 0);
-+        e = cudaGraphInstantiateWithFlags(&I.gcomS[N], g, 0);
-         cudaGraphDestroy(g);
-         if (e != cudaSuccess) { err = std::string("commit graph instantiate: ") + cudaGetErrorString(e); return false; }
-         I.win_stateCS[N] = 2;
-diff --git a/engine/src/q4lite/q4_mtp.cu b/engine/src/q4lite/q4_mtp.cu
-index 58fe5c6bb..3c4142f07 100644
---- a/engine/src/q4lite/q4_mtp.cu
-+++ b/engine/src/q4lite/q4_mtp.cu
-@@ -1371,7 +1371,7 @@ bool Q4Mtp::Impl::run_graph(cudaGraphExec_t& ge, int& state, const std::function
-         cudaGraph_t g = nullptr;
-         cudaError_t e = cudaStreamEndCapture(s, &g);
-         if (!bok || e != cudaSuccess) { if (g) cudaGraphDestroy(g); if (e != cudaSuccess) err = std::string("MTP graph end: ") + cudaGetErrorString(e); return false; }
--        e = cudaGraphInstantiate(&ge, g, 0);
-+        e = cudaGraphInstantiateWithFlags(&ge, g, 0);
-         cudaGraphDestroy(g);
-         if (e != cudaSuccess) { err = std::string("MTP graph instantiate: ") + cudaGetErrorString(e); return false; }
-         state = 2;
 diff --git a/engine/src/q4lite/q4_qsa_bw.cu b/engine/src/q4lite/q4_qsa_bw.cu
 index 01ab069af..91901fa15 100644
 --- a/engine/src/q4lite/q4_qsa_bw.cu
@@ -168,10 +106,10 @@ index 01ab069af..91901fa15 100644
  
  #include <algorithm>
 diff --git a/engine/src/q4lite/q4_serve_batch.hpp b/engine/src/q4lite/q4_serve_batch.hpp
-index 208bd7b06..0efeb9b7a 100644
+index 855c34582..2b46f85b6 100644
 --- a/engine/src/q4lite/q4_serve_batch.hpp
 +++ b/engine/src/q4lite/q4_serve_batch.hpp
-@@ -23,6 +23,26 @@
+@@ -24,6 +24,26 @@
  
  namespace strata::q4lite {
  
@@ -198,7 +136,7 @@ index 208bd7b06..0efeb9b7a 100644
  inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
      using namespace serve_detail;
      const int V = cfg.vocab, max_ctx = cfg.max_ctx, S = E.slots();
-@@ -31,22 +51,6 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
+@@ -32,22 +52,6 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
      proto("READY %d stop", max_ctx);
  
      bool mm_dirty = false;   // the engine's M-RoPE table holds a picture request's positions (picture requests run alone, as the single request)

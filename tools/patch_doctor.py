@@ -15,12 +15,12 @@ from pathlib import Path
 
 REQUIRED_HEADER = ("Subject:", "Upstream-Area:", "Guard:", "Why:", "Remove-When:")
 GUARD_MARKERS = {
-    "0001-cuda11-api-compat.patch": ["CUDART_VERSION >= 12000", "cudaLaunchKernelEx"],
+    "0001-cuda11-api-compat.patch": ["CUDART_VERSION >= 12000", "cudaLaunchKernelEx", "cudaGraphInstantiateWithFlags"],
     "0002-cxx17-compat.patch": ["s26_expand", "enum : bool"],
     "0003-gdn-movmatrix-fallback.patch": ["__shfl_sync", "movmatrix"],
     "0004-dflash2-enable.patch": ["df2_attn_tc_env_read", "STRATA_WIN7_NO_DFLASH2"],
     "0005-win7-cpu-sets.patch": ["STRATA_WIN7_CPU_AFFINITY", "GetProcAddress", "GetThreadGroupAffinity"],
-    "0006-q4lite-cuda11.patch": ["Q4LITE_WIN7_COMPAT", "cudaGraphInstantiateWithFlags", "fp8_soft"],
+    "0006-q4lite-cuda11.patch": ["Q4LITE_WIN7_COMPAT", "fp8_soft"],
 }
 
 
@@ -54,7 +54,8 @@ def main() -> int:
         work.parent.mkdir(parents=True, exist_ok=True)
         run(["git", "clone", "--filter=blob:none", lock["repo"], str(work)], root)
     run(["git", "fetch", "--tags", "--quiet"], work)
-    run(["git", "checkout", "--quiet", lock["commit"]], work)
+    # reset --hard to the locked commit directly: a plain checkout would refuse when the
+    # previous run left the series applied in this workdir.
     run(["git", "reset", "--hard", "--quiet", lock["commit"]], work)
     run(["git", "clean", "-fdx", "-q"], work)
 

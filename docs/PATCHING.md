@@ -50,18 +50,23 @@ Remove-When: 上游原生支持时删除
 
 ### 0001-cuda11-api-compat
 
-- 新增 `engine/include/strata/cuda/cuda11_compat.hpp`：
-  - CUDA < 12 时定义 `cudaLaunchConfig_t`、`cudaLaunchAttribute`、`cudaLaunchKernelEx`、`cudaOccupancyMaxActiveClusters`。
-  - cluster 路径由调用点先检查 sm_90/PTX，sm_86 不会真正走 cluster。
+- 新增 `engine/include/strata/cuda/cuda11_compat.hpp`（`CUDART_VERSION < 12000` 才生效）：
+  - **重载 shim**：`cudaGraphInstantiate(exec, graph, flags)` 三参形式（11.x 只有五参）转发到
+    `cudaGraphInstantiateWithFlags`；`cudaGetDriverEntryPoint(name, ptr, flags, result)` 四参形式与
+    `cudaDriverEntryPointQueryResult` 枚举（11.x 没有查询结果参数）。
+    上游调用点保持 CUDA 12 写法原样编译，**新出现的调用点不再需要打补丁**。
+  - launch-attribute 部分（`cudaLaunchConfig_t`/`cudaLaunchAttribute`/`cudaLaunchKernelEx`/
+    `cudaOccupancyMaxActiveClusters`）只在 `__CUDACC__` 下声明（回退发射用 `<<<>>>`，宿主编译器不能解析）；
+    cluster 路径由调用点先检查 sm_90/PTX，sm_86 不会真正走 cluster。
+- 覆盖方式：`.cu` 由 `--pre-include` 注入；宿主 .cpp（`session.cpp`/`mtp.cpp`/`verify.cpp`/`vmm.cpp`/
+  `expert_cache.cpp`）各只加一行 `#include <strata/cuda/cuda11_compat.hpp>`，不再逐处改写调用。
 - `pdl.hpp`：host 侧 PDL 代码加 `CUDART_VERSION >= 12000`。
 - `sampler.cu`：cluster 采样在 CUDA < 12 直接返回 false。
 - `qsa_decode_attn.cu`：`__grid_constant__` 在 CUDA < 11.7 退化为 `const`。
 - `qsa_prompt_attn.cu`：`if constexpr (PREFETCH)` 改为直接模板表达式（nvcc 11.4 对 lambda 内局部 constexpr 有 bug）。
-- `fused_gr.cu`：`cudaGraphInstantiate(..., flags)` → `cudaGraphInstantiateWithFlags`；`sm` 显式捕获。
+- `fused_gr.cu`：lambda 里 `sm`/`down_smem` 显式捕获（nvcc 11.4 的 constexpr 捕获问题）。
 - `verify.cpp`：`cudaGraphInstantiateFlagUseNodePriority` 与节点优先级 API 条件编译。
-- `vmm.cpp` / `expert_cache.cpp`：`cudaDriverEntryPointQueryResult` 与三参数 `cudaGetDriverEntryPoint` 版本分支。
 - `remote_experts.cpp`：`cudaInitDevice` → `cudaSetDevice` + `cudaSetDeviceFlags`。
-- `session.cpp` / `mtp.cpp` / `q36_engine.cu`：graph instantiate 改为 `WithFlags`。
 
 ### 0002-cxx17-compat
 
@@ -79,6 +84,16 @@ Remove-When: 上游原生支持时删除
 - `dflash2.cu`：`df2_attn_tc_env_ok()` 的静态局部 lambda 改为普通辅助函数，绕过 nvcc 11.4 `cicc` 崩溃。
 - `dflash2.cpp`：可选 `STRATA_WIN7_NO_DFLASH2` 早退，返回明确错误并回退到 MTP/lookup。
 - 新增 `dflash2_absent.cpp`：仅用于禁用 DFlash2 的 profile，提供链接占位。
+
+### 0006-q4lite-cuda11
+
+- 新增 `engine/include/strata/cuda/fp8_soft.hpp`：CUDA < 11.8 没有 `<cuda_fp8.h>`，用软件 E4M3 类型顶替
+  （FP8 scorer 是 opt-in，sm_86 不会运行，但必须能编译）。
+- `q4_qsa_bw.cu`：`cuda_fp8.h` 改为 `CUDART_VERSION >= 11080` 条件包含，低版本走 `fp8_soft.hpp`。
+- `q4_serve_batch.hpp`：函数内的 `St`/`Sl` 提到命名空间作用域（MSVC 19.29 的 `std::construct_at`
+  不接受函数局部类作为 `std::vector` 元素）。
+- `q4lite/CMakeLists.txt`：`Q4LITE_WIN7_COMPAT` 块给宿主编译器 `/FI` 注入兼容头与 CUDA 头路径、补 `/EHsc`。
+- graph instantiate 的三参调用已由 0001 的兼容头重载覆盖，本补丁不再逐处修改 `q4_engine.cu`/`q4_mtp.cu`。
 
 ### 构建 profile 不是补丁
 

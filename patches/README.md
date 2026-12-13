@@ -10,6 +10,7 @@
 0003-gdn-movmatrix-fallback.patch
 0004-dflash2-enable.patch
 0005-win7-cpu-sets.patch
+0006-q4lite-cuda11.patch
 ```
 
 ## 规则
@@ -23,11 +24,12 @@
 
 | 补丁 | 主题 | 状态 | 备注 |
 |---|---|---|---|
-| 0001 | CUDA 12 API → 11.4 | 已验证 | 兼容头 + PDL/graph/cluster/driver entry point |
+| 0001 | CUDA 12 API → 11.4 | 已验证 | 兼容头重载 shim（graph instantiate / driver entry point）+ PDL/graph/cluster 守卫；调用点不再逐处改写 |
 | 0002 | C++20 → C++17 | 已验证 | 模板 lambda、constexpr、range-for lambda |
 | 0003 | `movmatrix` 回退 | 已验证编译 | 运行时数值一致性待测 |
 | 0004 | DFlash2 编译修复 | 已验证编译 | 静态 lambda → 辅助函数；可选禁用 |
 | 0005 | Win7 CPU Sets 回退 | 已验证回退函数 | 动态加载 Win10 API；Win7 用可逆 group affinity；`STRATA_WIN7_CPU_AFFINITY=0` 关闭 |
+| 0006 | q4lite CUDA 11.4 / MSVC 19.29 | 已验证 | FP8 软件类型、`Sl` 提到命名空间、CMake 注入兼容头；graph 调用由 0001 覆盖 |
 
 ## 已废弃 / 已合并
 
