@@ -28,7 +28,7 @@
   - 1 槽 + DFlash2：0.51 s / 1.56 s，expert cache 5,029 槽（49.1%），893 MiB VRAM 空闲；
   - 2 槽 + DFlash2：2.44 s / 2.77 s，expert cache 3,700 槽（36.1%），871 MiB 空闲。
   12 GB 上专家缓存缩水抵消了并行的收益，所以 12 GB 用 1 槽 + 会话缓存。`parallel = 2` 的批处理路径在同一台机器上验证可用。
-- **16 GB**：专家缓存比 12 GB 多约 4 GiB，`parallel = 2` 的每请求损失应小于 12 GB；采用 2 槽 + DFlash2。**没有 16 GB 实机，需在 A4000 上复测。**
+- **16 GB**：单流（`parallel = 1`，与其他档一致）+ DFlash2，上下文 **512K**（`max_context = 524288`，其余档为 256K）。**没有 16 GB 实机，需在 A4000 上复测（含 512K 显存预算）。**
 - **8 GB / 6 GB**：专家缓存更小，2 槽会显著拖慢单请求；保持 1 槽 + 会话缓存，DFlash2 关闭（drafter 约 0.9 GiB 会进一步挤压缓存）。
 - 6 GB 的 256K 上下文是“能配”，预填充/解码会明显慢；若实测不可接受，降 `max_context = 131072`。
 
@@ -41,7 +41,7 @@
 | `kv_resident` | VRAM 里的 KV 窗口 | 32K 一般够；6 GB 用 16K |
 | `conversation_cache_*` | 多 Agent 轮流时的会话复用 | RAM 紧就减 `mib`/`slots` |
 | `conversation_spill_*` | 长会话落 SSD | 必须给 `conversation_spill_dir` |
-| `parallel` | 同时解码槽 | 12 GB 用 1；16 GB 用 2；6/8 GB 用 1 |
+| `parallel` | 同时解码槽 | **四档全部 1（单流）** |
 | `draft = "dflash2"` | 投机解码 | 12/16 GB 开，`spec=8`、`draft_conf=0.35`；需要 pack + `draft_vocab.bin` |
 | `vram_reserve_mib` | 驱动/桌面保留 | 700（6 GB 可 512），保持 ≥300 MiB 空闲 |
 
