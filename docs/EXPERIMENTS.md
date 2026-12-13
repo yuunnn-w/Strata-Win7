@@ -145,7 +145,7 @@ PLE 与交付臂共用同一张 Q8_0 表。GSQ 臂用交付权重在同一引擎
 - 磁盘占用（不含 PLE）：Compact-v3 = `.strata` 15.26 GB + dense GGUF 3.59 GB + pack 约 1.8 GB ≈ **20.6 GB**；
   GSQ = trunk 16.13 GB + pack 1.88 GB = **18.01 GB**。Compact-v3 既更不准也不更小。
 - 上游 README 的 v2 Compact top-1 89.3% 是对 BF16、36 条生成式 prompt 的另一套测量，不能与上表直接比较。
-- 结论：**继续交付 GSQ-RCO IQ3_S + PLE-Q8_0**。Compact-v3 仅作实验保留在 `D:/models/compact-v3/`，不进交付包。
+- 结论：**继续交付 GSQ-RCO IQ3_S + PLE-Q8_0**（已定稿）。Compact-v3 实验文件已删除，从未进入交付包。
 
 ## 多槽并行（RTX 3060 12 GB）
 
