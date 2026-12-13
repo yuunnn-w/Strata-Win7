@@ -182,3 +182,41 @@ VRAM [<reserve_mib> [<device>]]
 ```
 
 `.strata` 引擎（q4-lite）使用同一套 `GEN/T/DONE`，图片改为 `image=<path>` 键；批处理协议（`BGEN/BDONE`）已用于多槽并行。
+
+## 7. 调参工具（`/api/agent/*`）
+
+自包含的调参工具 API：由服务器进程直接读写配置文件并重启引擎，供网页里的调参 Agent 及任何本机程序调用。
+`[agent]` 配置段控制它（与网页的注入开关无关）：
+
+```toml
+[agent]
+enabled = true        # false 时全部 /api/agent/* 返回 404
+# token = "…"        # 可选：设置后这些端点要求 `Authorization: Bearer <token>`；未设置时走通用 API key 鉴权
+```
+
+所有端点都返回 JSON（`ok` 表示请求层面是否成功）。写操作共用一把全局互斥锁。
+
+| 端点 | 说明 |
+|---|---|
+| `GET /api/agent/status` | `restarting`、引擎状态/INFO、`live`（ctx/parallel/vision）、`config`（路径、last-good 是否存在、当前值）、`metrics`（同 `/metrics` 全文） |
+| `GET /api/agent/config` | 配置文件全文 `text`、路径、`values`（白名单项的当前值）、`last_good_exists` |
+| `GET /api/agent/schema` | 17 个可调项的 `path/kind/unit/default/zh/en/note/current` |
+| `GET /api/agent/performance` | `requests`（最近请求）、`totals`、`live` |
+| `GET /api/agent/log?lines=N` | 引擎日志末尾 N 行（默认 120，≤500） |
+| `GET /api/agent/last_report` | 最近一次 apply/restart/rollback 的报告与 `restarting` |
+| `POST /api/agent/preview` | body `{"set": {...}}`：返回 `diff`、校验结果、`engine_argv`、`parallel/ctx`，**无副作用** |
+| `POST /api/agent/apply` | body `{"set": {...}, "base_hash"?}`：校验→备份→写文件→重启（READY + 1-token 冒烟）→失败自动恢复原配置重启。返回 `applied/rolled_back/fatal/error/engine_log/diff/backup/ms` |
+| `POST /api/agent/restart` | 不改配置直接重启，返回 `restarted/error` |
+| `POST /api/agent/rollback` | 恢复**最近一次修改前的配置**（`.agent-backups/` 中最新备份；无备份时用 `*.last-good`）并重启 |
+| `POST /api/agent/benchmark` | body `{"prompt"?, "max_tokens"?, "runs"?}`（默认 128 tokens、2 次）：真实 chat 路径测速，返回逐次 `usage` 与 `record`（decode_tok_s/prompt_ms/decode_ms/reused）及 `mean_decode_tok_s` |
+
+可调白名单（其余一律拒绝）：`engine.{spec,draft_conf,draft,parallel,kv,kv_resident,max_context,expert_cache,prefill,ple_io,vram_reserve_mib,conversation_cache_mib,prompt_cache,vision}` 与 `vision.{enabled,gpu,threads}`。
+`kv` 仅允许 `int8|fp16`，`parallel` 1–4，`spec` 2–16，`max_context` 4096–1048576（>256K 未实测）。
+
+备份与恢复：写文件前在 `profiles/.agent-backups/` 留时间戳副本；`*.last-good` 只在**启动成功后**更新。
+重启期间 `/health` 的 `engine.state = "restarting"`，请求经 spawn 锁排队，网页不掉线。
+回退也失败时 `fatal: true`，引擎进入失败态，但服务与页面不死、磁盘为原配置；
+显式 `/load` 或 `/api/agent/restart` 可清除熔断闩锁恢复。
+
+测试钩子（仅开发用）：apply 额外接受 `simulate_failure` 与 `simulate_rollback_failure`，
+分别跳过真实启动并让健康门/回退启动失败，用于验证回退与 fatal 分支。

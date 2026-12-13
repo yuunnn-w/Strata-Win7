@@ -331,6 +331,9 @@
     <div class="toggle-row" id="mcp-row" hidden><span><span data-i18n="drawer.mcp">Use tools from MCP servers</span><br><span class="muted small"
       id="mcp-row-sub">the model may call them while it answers</span></span>
       <button class="st-toggle" id="s-mcp" role="switch" aria-checked="true" aria-label="Use tools from MCP servers" data-i18n-label="drawer.mcp"></button></div>
+    <div class="toggle-row" id="agent-row"><span><span data-i18n="drawer.agent">Agent 调参</span><br><span class="muted small"
+      data-i18n="drawer.agentNote">注入调参工具与基础提示词，让模型读写引擎配置并自动重启/回退；关闭 = 不注入，行为与之前一致</span></span>
+      <button class="st-toggle" id="s-agent" role="switch" aria-checked="false" aria-label="Agent tuning" data-i18n-label="drawer.agent"></button></div>
     <div class="toggle-row" id="esp-row" hidden><span><span data-i18n="drawer.esp">Experimental speed projection</span><br><span class="muted small"
       data-i18n="drawer.espNote">the engine's control vector; off = the stock model. Switching reads the chat again once</span></span>
       <button class="st-toggle" id="s-esp" role="switch" aria-checked="true" aria-label="Experimental speed projection" data-i18n-label="drawer.esp"></button></div>
@@ -369,6 +372,7 @@
 <script src="web/math.js"></script>
 <script src="web/math-adapter.js"></script>
 <script src="web/history.js"></script>
+<script src="web/agent-tools.js"></script>
 <script src="web/chatstore.js"></script>
 <script src="web/ime.js"></script>
 <script src="web/experts.js"></script>

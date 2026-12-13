@@ -248,3 +248,29 @@ cd 交付包 ; sha256sum -c SHA256SUMS        # 95 个文件全部 OK
 | `.strata`（Compact/Balanced/Ultra）权重 | Compact-v3 已按主路线实测，精度与体积均不如交付权重（见上节）；Balanced 在 12 GB 上实测后放弃（专家驻留仅 35.6%）；q4-lite 引擎不在交付范围 |
 | 控制向量 / 实验性速度投影 | 引擎与配置可透传，但本项目的请求级开关与 `cvec` 观测未接；见 [ENGINE_PARAMS.md](ENGINE_PARAMS.md) |
 | GPU 监控在没有 NVIDIA 驱动的机器上 | 相应卡片显示 `—`，`hardware_static.gpu_note` 说明原因 |
+
+## 调参 Agent（0.2.3，RTX 3060 12 GB）
+
+API 级验证（`profiles/strata-12g.toml` 实改）：
+
+| 操作 | 结果 |
+|---|---|
+| `apply {engine.spec: 6}` | `applied: true`，约 17–21 s；`gen` 加一、`mtp_max = 6`，`*.last-good` 生成 |
+| `apply` + `simulate_failure` | `applied: false, rolled_back: true`；文件恢复、引擎健康、benchmark 正常 |
+| 再加 `simulate_rollback_failure` | `fatal: true, rolled_back: false`，两个错误均返回，页面在线，磁盘为原配置 |
+| 熔断后 `/api/agent/restart` | `load()` 显式清除 Failed 闩锁后恢复成功（普通请求仍受熔断保护） |
+| `rollback`（语义修正后） | 恢复**修改前**的备份：`spec` 6 → 8、`mtp_max = 8` |
+| `benchmark {runs: 1, max_tokens: 64}` | 真实 chat 记录：`decode_tok_s/prompt_ms/decode_ms/reused` 齐全 |
+
+引擎对超大 `expert_cache`/`kv_resident` 会自适应收缩，合法配置无法制造 OOM；
+回退与 fatal 用上述测试钩子验证。引擎容忍未知 flag，不会因多写一个键而启动失败。
+
+浏览器端到端（自然语言驱动，Agent 调参开关打开）：
+
+- 模型自主完成 `get_system_status` → `preview` → `apply` → `run_benchmark` → 解释：
+  `spec` 8 → 6 重启成功（约 17 s），两次测速均值 115.09 → 109.21 tok/s（-5%），
+  模型据真实数字建议改回 8，并指出 last-good 语义问题（已据此把 `rollback` 改为恢复修改前备份）。
+- 模型把嵌套 `set` 双重序列化成字符串时服务器返回类型错误；执行层已加兼容解析，
+  提示词也明确 `set` 必须是嵌套 JSON 对象。
+- 开关关闭后发送普通消息：`/api/requests` 的 `input` 不含调参提示词与工具，行为与 0.2.2 一致。
+- 工具卡片（diff、benchmark 表、回退标记）与 `ctx` 统计、思考面板渲染正常。

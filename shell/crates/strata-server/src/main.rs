@@ -313,6 +313,8 @@ async fn main() -> anyhow::Result<()> {
         web_dir: args.web_dir.clone().or_else(|| file_cfg.as_ref().and_then(|c| c.web_dir())),
         config_path,
         engine_args: engine_argv.len(),
+        agent_enabled: file_cfg.as_ref().map(|c| c.agent.enabled).unwrap_or(true),
+        agent_token: file_cfg.as_ref().and_then(|c| c.agent.token.clone()),
     };
 
     let vision = if settings.vision_enabled {

@@ -14,8 +14,29 @@ pub struct FileConfig {
     pub engine: EngineSection,
     #[serde(default)]
     pub vision: VisionSection,
+    #[serde(default)]
+    pub agent: AgentSection,
     #[serde(skip)]
     pub base_dir: PathBuf,
+}
+
+/// `[agent]`: the tuning-tool HTTP API.  Independent of the page's own injection switch.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AgentSection {
+    /// Serve `/api/agent/*` at all (default true, loopback only in practice).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Optional extra bearer token just for the tuning tools; empty falls back to the API keys.
+    pub token: Option<String>,
+}
+
+impl Default for AgentSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            token: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

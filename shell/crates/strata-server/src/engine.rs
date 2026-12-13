@@ -5,7 +5,6 @@
 //! reports the engine as failed, so a broken model cannot spin the CPU forever.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -73,7 +72,7 @@ pub struct Inner {
 }
 
 pub struct EngineSupervisor {
-    cfg: EngineConfig,
+    cfg: std::sync::RwLock<EngineConfig>,
     inner: Arc<Mutex<Inner>>,
     state: AtomicU8,
     restarts: std::sync::Mutex<Vec<Instant>>,
@@ -85,13 +84,13 @@ pub struct EngineSupervisor {
     generation: AtomicU64,
     /// `/load` and the first request must not race each other into two spawns.
     spawn: Arc<Mutex<()>>,
-    parallel: u32,
+    parallel: std::sync::atomic::AtomicU32,
 }
 
 impl EngineSupervisor {
     pub fn new(cfg: EngineConfig, parallel: u32) -> Arc<Self> {
         Arc::new(Self {
-            cfg,
+            cfg: std::sync::RwLock::new(cfg),
             inner: Arc::new(Mutex::new(Inner {
                 client: None,
                 batch: None,
@@ -103,8 +102,28 @@ impl EngineSupervisor {
             info: std::sync::Mutex::new(BTreeMap::new()),
             generation: AtomicU64::new(0),
             spawn: Arc::new(Mutex::new(())),
-            parallel: parallel.max(1),
+            parallel: std::sync::atomic::AtomicU32::new(parallel.max(1)),
         })
+    }
+
+    /// The running configuration, cloned so a spawn never holds the lock across an `.await`.
+    pub fn current_cfg(&self) -> EngineConfig {
+        self.cfg.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Point the next spawn at a new configuration (the tuning tools write it after a file edit).
+    pub fn reconfigure(&self, cfg: EngineConfig, parallel: u32) {
+        *self.cfg.write().unwrap_or_else(|e| e.into_inner()) = cfg;
+        self.parallel.store(parallel.max(1), Ordering::Relaxed);
+    }
+
+    pub fn parallel(&self) -> u32 {
+        self.parallel.load(Ordering::Relaxed)
+    }
+
+    /// The engine log of the running configuration (the package's `logs/engine.log`).
+    pub fn log_path(&self) -> Option<std::path::PathBuf> {
+        self.current_cfg().log_path
     }
 
     pub fn state(&self) -> EngineState {
@@ -122,7 +141,7 @@ impl EngineSupervisor {
 
     /// Take the engine for one request, starting it when needed.  The guard serializes requests.
     pub async fn acquire(self: &Arc<Self>) -> Result<OwnedMutexGuard<Inner>, EngineError> {
-        if self.parallel > 1 {
+        if self.parallel() > 1 {
             return Err(EngineError::Engine("this engine runs batch slots; use the batch path".into()));
         }
         let guard = Arc::clone(&self.inner).lock_owned().await;
@@ -144,7 +163,7 @@ impl EngineSupervisor {
             ));
         }
         self.state.store(EngineState::Loading.as_u8(), Ordering::Relaxed);
-        match EngineClient::spawn(&self.cfg).await {
+        match EngineClient::spawn(&self.current_cfg()).await {
             Ok(client) => {
                 if let Some(v) = client.info().get("engine") {
                     *self.version.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
@@ -165,7 +184,7 @@ impl EngineSupervisor {
 
     /// Start (or reuse) the engine in `--parallel N` mode and return its slot hub.
     pub async fn acquire_batch(self: &Arc<Self>) -> Result<Arc<BatchHub>, EngineError> {
-        if self.parallel <= 1 {
+        if self.parallel() <= 1 {
             return Err(EngineError::Engine("parallel is 1; the single-request path is used".into()));
         }
         {
@@ -194,7 +213,7 @@ impl EngineSupervisor {
         self.state.store(EngineState::Loading.as_u8(), Ordering::Relaxed);
         let client = match guard.client.take() {
             Some(client) => client,
-            None => match EngineClient::spawn(&self.cfg).await {
+            None => match EngineClient::spawn(&self.current_cfg()).await {
                 Ok(client) => client,
                 Err(e) => {
                     self.note_failure(&mut guard, &e);
@@ -204,7 +223,7 @@ impl EngineSupervisor {
         };
         *self.info.lock().unwrap_or_else(|e| e.into_inner()) = client.info().clone();
         self.generation.fetch_add(1, Ordering::Relaxed);
-        let hub = BatchHub::from_client(client, self.parallel);
+        let hub = BatchHub::from_client(client, self.parallel());
         *self.version.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub.version.clone());
         guard.last_error = None;
         guard.batch = Some(Arc::clone(&hub));
@@ -248,14 +267,67 @@ impl EngineSupervisor {
         self.state.store(EngineState::Unloaded.as_u8(), Ordering::Relaxed);
     }
 
-    /// `/load`: start the engine now and wait for `READY`.
+    /// `/load`: start the engine now and wait for `READY`.  An explicit load (the page's button or
+    /// the tuning tools, after the config was repaired) clears the crash-loop's `Failed` latch;
+    /// a plain request still respects it.
     pub async fn load(self: &Arc<Self>) -> Result<(), EngineError> {
-        if self.parallel > 1 {
+        if self.state() == EngineState::Failed {
+            self.state.store(EngineState::Unloaded.as_u8(), Ordering::Relaxed);
+        }
+        if self.parallel() > 1 {
             let _hub = self.acquire_batch().await?;
         } else {
             let _guard = self.acquire().await?;
         }
         Ok(())
+    }
+
+    /// One-token forward pass on the loaded engine.  The health gate of a config restart uses it
+    /// to catch allocation failures that only show up when the model actually computes (OOM in
+    /// the verify buffers, a bad KV layout), not just a `READY` line.
+    pub async fn smoke(self: &Arc<Self>) -> Result<(), EngineError> {
+        let request = strata_engine::GenerateRequest {
+            max_new: 1,
+            sampling: Vec::new(),
+            ids: vec![9707],
+            embeddings: None,
+            prefill_only: false,
+        };
+        if self.parallel() > 1 {
+            let hub = self.acquire_batch().await?;
+            let slot = hub.acquire_slot().await;
+            let mut rx = hub.subscribe(slot.slot);
+            {
+                let _admit = hub.admit.lock().await;
+                hub.send_bgen(slot.slot, &request).await?;
+            }
+            let outcome = tokio::time::timeout(Duration::from_secs(120), async {
+                while let Some(event) = rx.recv().await {
+                    match event {
+                        strata_engine::BatchEvent::Done(_) => return Ok(()),
+                        strata_engine::BatchEvent::Err(message) => {
+                            return Err(EngineError::Engine(message))
+                        }
+                        strata_engine::BatchEvent::Died => return Err(EngineError::Died),
+                        _ => {}
+                    }
+                }
+                Err(EngineError::Died)
+            })
+            .await;
+            let _ = hub.stop_slot(slot.slot).await;
+            match outcome {
+                Ok(result) => result,
+                Err(_) => Err(EngineError::Engine("smoke generation timed out".into())),
+            }
+        } else {
+            let mut guard = self.acquire().await?;
+            let client = guard.client.as_mut().ok_or(EngineError::Died)?;
+            tokio::time::timeout(Duration::from_secs(120), client.generate(&request))
+                .await
+                .map_err(|_| EngineError::Engine("smoke generation timed out".into()))?
+                .map(|_| ())
+        }
     }
 
     /// The engine's `INFO engine=<version>`, once it has started.
@@ -271,13 +343,5 @@ impl EngineSupervisor {
     /// How many times the engine has started; the page uses it to drop a stale idle context gauge.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Relaxed)
-    }
-
-    pub fn exe(&self) -> &PathBuf {
-        &self.cfg.exe
-    }
-
-    pub fn args(&self) -> &[String] {
-        &self.cfg.args
     }
 }

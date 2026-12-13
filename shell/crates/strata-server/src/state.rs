@@ -41,6 +41,58 @@ pub struct Settings {
     pub web_dir: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
     pub engine_args: usize,
+    pub agent_enabled: bool,
+    pub agent_token: Option<String>,
+}
+
+/// The settings the tuning tools may change at runtime: everything else in [`Settings`] is fixed
+/// for the process (host, port, keys, model, web root).  A write replaces the whole value, so a
+/// reader always sees one coherent configuration.
+#[derive(Debug, Clone)]
+pub struct Live {
+    pub ctx: u32,
+    pub engine_args: usize,
+    pub vision_enabled: bool,
+    pub vision_exe: Option<PathBuf>,
+    pub mmproj: Option<PathBuf>,
+    pub vision_model: Option<PathBuf>,
+    pub vision_gpu: bool,
+    pub vision_max_tokens: u32,
+    pub vision_threads: u32,
+}
+
+impl Live {
+    pub fn of(settings: &Settings) -> Self {
+        Self {
+            ctx: settings.ctx,
+            engine_args: settings.engine_args,
+            vision_enabled: settings.vision_enabled,
+            vision_exe: settings.vision_exe.clone(),
+            mmproj: settings.mmproj.clone(),
+            vision_model: settings.vision_model.clone(),
+            vision_gpu: settings.vision_gpu,
+            vision_max_tokens: settings.vision_max_tokens,
+            vision_threads: settings.vision_threads,
+        }
+    }
+}
+
+/// Shared state of the tuning tools: one operation at a time, the restart flag the page polls,
+/// and the last apply/restart report for display.
+pub struct AgentShared {
+    pub op: Mutex<()>,
+    pub restarting: std::sync::atomic::AtomicBool,
+    pub last_report: std::sync::Mutex<Option<serde_json::Value>>,
+}
+
+impl Default for AgentShared {
+    fn default() -> Self {
+        Self {
+            op: Mutex::new(()),
+            restarting: std::sync::atomic::AtomicBool::new(false),
+            last_report: std::sync::Mutex::new(None),
+        }
+    }
 }
 
 impl Settings {
@@ -53,7 +105,9 @@ pub struct AppState {
     pub settings: Settings,
     pub tokenizer: Option<Arc<Tokenizer>>,
     pub engine: Arc<EngineSupervisor>,
-    pub vision: Option<Arc<VisionService>>,
+    pub vision: std::sync::RwLock<Option<Arc<VisionService>>>,
+    pub live: std::sync::RwLock<Live>,
+    pub agent: AgentShared,
     pub hardware: Arc<Hardware>,
     pub metrics: Metrics,
     pub requests: Mutex<VecDeque<RequestRecord>>,
@@ -61,6 +115,37 @@ pub struct AppState {
     pub started: Instant,
     /// One generation at a time (0.1.0 is serial; `--parallel` is only passed to the engine).
     pub generation: Mutex<()>,
+}
+
+impl AppState {
+    /// The context window of the *running* configuration (the tuning tools may change it).
+    pub fn ctx(&self) -> u32 {
+        self.live.read().unwrap_or_else(|e| e.into_inner()).ctx
+    }
+
+    pub fn live(&self) -> Live {
+        self.live.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set_live(&self, live: Live) {
+        *self.live.write().unwrap_or_else(|e| e.into_inner()) = live;
+    }
+
+    pub fn vision_snapshot(&self) -> Option<Arc<VisionService>> {
+        self.vision.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set_vision(&self, vision: Option<Arc<VisionService>>) {
+        *self.vision.write().unwrap_or_else(|e| e.into_inner()) = vision;
+    }
+
+    pub fn is_restarting(&self) -> bool {
+        self.agent.restarting.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn last_agent_report(&self) -> Option<serde_json::Value> {
+        self.agent.last_report.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 impl AppState {
@@ -80,11 +165,14 @@ impl AppState {
     ) -> Self {
         let max_queue = settings.max_queue.max(1);
         let request_log = settings.request_log;
+        let live = Live::of(&settings);
         Self {
             settings,
             tokenizer,
             engine,
-            vision,
+            vision: std::sync::RwLock::new(vision),
+            live: std::sync::RwLock::new(live),
+            agent: AgentShared::default(),
             hardware: crate::hardware::start(),
             metrics: Metrics::default(),
             requests: Mutex::new(VecDeque::with_capacity(request_log.max(1))),

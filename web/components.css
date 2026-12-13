@@ -132,3 +132,14 @@ select.st-input:hover{border-color:var(--st-accent)}
 .st-toast--warn .st-icon{color:var(--st-warn)}
 .st-toast--error .st-icon{color:var(--st-danger)}
 .st-toasts{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:10px;z-index:50}
+
+/* Agent tuning cards */
+.agent-diff{font-family:var(--st-mono,monospace);font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;background:var(--st-surface-2,rgba(0,0,0,.04));border-radius:8px;padding:8px 10px;max-height:260px;overflow:auto}
+.agent-diff-add{color:var(--st-success-text,#16803c);display:block}
+.agent-diff-del{color:var(--st-danger-text,#c0392b);display:block;text-decoration:line-through;opacity:.75}
+.agent-table{border-collapse:collapse;font-size:12px;margin:6px 0}
+.agent-table th,.agent-table td{padding:3px 10px 3px 0;text-align:right;border-bottom:1px solid var(--st-border,rgba(0,0,0,.08))}
+.agent-table th:first-child,.agent-table td:first-child{text-align:left}
+.agent-error{color:var(--st-danger-text,#c0392b);font-size:12px;margin:4px 0;white-space:pre-wrap}
+.agent-log summary{cursor:pointer;font-size:12px;color:var(--st-info-text,#276aa3)}
+.agent-log pre{max-height:280px;overflow:auto;font-size:11px;background:var(--st-surface-2,rgba(0,0,0,.04));padding:8px;border-radius:8px}

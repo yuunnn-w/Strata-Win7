@@ -1241,7 +1241,7 @@ function markdown(text) {
 // 0.7 / 0.8 / 20 with a presence penalty). Before 0.1.45 the page sent 0.6 itself; a stored 0.6 with the other two
 // values untouched counts as "not set" too.
 const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: true,
-                  chatList: true, chatEdit: true, whileBusy: "wait"};
+                  chatList: true, chatEdit: true, whileBusy: "wait", agentTuning: false};
 const OLD_DEFAULT_TEMPERATURE = 0.6;
 function samplingUntouched(s) {
   const t = +s.temperature;
@@ -1331,6 +1331,7 @@ const TOOL_STATE = {writing: ["st-badge--reading", () => tr("tool.writing", "Wri
                     done: ["", () => tr("tool.done", "Done")], error: ["st-badge--error", () => tr("tool.error", "Error")],
                     skipped: ["st-badge--queued", () => tr("tool.skipped", "Not run")]};
 function toolHtml(t, k) {
+  if (t.agent) return agentToolHtml(t, k);
   const [cls, labelOf] = TOOL_STATE[t.state] || ["", () => t.state];
   const label = labelOf();
   const args = t.arguments == null ? "" : JSON.stringify(t.arguments, null, 2);
@@ -1745,11 +1746,53 @@ function finishFromThinking(m) {
   clearUndo();
   return generateReply({into: m});
 }
+let agentCtx = {schema: null, status: null, prompt: null};
+async function ensureAgentContext(force = false) {
+  if (!settings.agentTuning) return null;
+  if (!force && agentCtx.prompt) return agentCtx.prompt;
+  const [schema, status] = await Promise.all([
+    fetch("/api/agent/schema", {headers: headers()}).then((r) => r.json()),
+    fetch("/api/agent/status", {headers: headers()}).then((r) => r.json()),
+  ]);
+  agentCtx = {schema, status, prompt: agentBasePrompt(schema.entries || [], status)};
+  return agentCtx.prompt;
+}
+async function runAgentRound(el, m, calls, round) {
+  for (const [i, c] of calls.entries()) {
+    let argsObj = {};
+    try { argsObj = JSON.parse(c.arguments || "{}"); } catch (e) { argsObj = {}; }
+    // Small models sometimes double-encode the nested `set` object as a JSON string.
+    if (argsObj && typeof argsObj.set === "string") {
+      try { argsObj.set = JSON.parse(argsObj.set); } catch (e) { /* the server reports the type error */ }
+    }
+    const t = {agent: true, id: c.id || `agent_${round}_${i}`, name: c.name,
+               arguments: argsObj, at: m.text.length, rat: m.reasoning.length, round, state: "running"};
+    m.tools = m.tools || [];
+    m.tools.push(t);
+    updateAssistant(el, m, true); scrollDown();
+    const r = await runAgentTool({name: c.name, arguments: argsObj}, headers);
+    t.ms = r.ms;
+    t.report = r.report;
+    t.state = r.ok ? "done" : "error";
+    t.result = r.report ? JSON.stringify(r.report) : String(r.error || "工具执行失败");
+    if (t.result.length > 6000) t.result = t.result.slice(0, 6000) + " …（结果过长已截断）";
+    if (r.error && !r.report) t.error = r.error;
+    else if (r.report && r.report.error && !r.ok) t.error = typeof r.report.error === "string" ? r.report.error : JSON.stringify(r.report.error);
+    updateAssistant(el, m, true); scrollDown(); saveChat();
+    if (busy && busy.controller.signal.aborted) { t.state = "skipped"; updateAssistant(el, m, false); return false; }
+    if (r.status === 401 || r.status === 403 || r.status === 404) { m.error = `调参工具不可用（HTTP ${r.status}）`; return false; }
+  }
+  if (calls.some((c) => ["apply_config_and_restart", "rollback_config", "restart_engine"].includes(c.name))) {
+    await ensureAgentContext(true);
+  }
+  return true;
+}
+
 // an answer for the messages as they are: the last one is a user turn (opts.into: the stopped reply to finish, see finishFromThinking)
 async function generateReply(opts = {}) {
   const finishing = !!opts.into;
   const m = opts.into || {role: "assistant", text: "", reasoning: "", time: Date.now()};
-  if (finishing) { delete m.stopped; delete m.meta; m.fromThinking = true; }
+  if (finishing && !opts.agent) { delete m.stopped; delete m.meta; m.fromThinking = true; }
   else messages.push(m);
   renderChat();
   const el = $("chat").lastElementChild;
@@ -1758,8 +1801,15 @@ async function generateReply(opts = {}) {
   setBusy(true);
   paintLive();
 
-  const body = {model: health.model, messages: finishing ? finishMessages(m) : apiMessages(), stream: true,
-                reasoning_effort: finishing ? "none" : settings.thinking};
+  const agentOn = !!settings.agentTuning;
+  let history = finishing ? (opts.agent ? [...apiMessages(), ...assistantMessages(m)] : finishMessages(m)) : apiMessages();
+  if (agentOn) {
+    const prompt = await ensureAgentContext();
+    if (prompt) history = [{role: "system", content: prompt}, ...history];
+  }
+  const body = {model: health.model, messages: history, stream: true,
+                reasoning_effort: opts.agent ? settings.thinking : finishing ? "off" : settings.thinking};
+  if (agentOn) body.tools = AGENT_TOOLS.map(agentToolDecl);
   if (!finishing) body.reasoning_effort = thinkingForFamily(settings.thinking);
   if (!(settings.temperature > 0)) {
     body.temperature = 0;
@@ -1768,7 +1818,7 @@ async function generateReply(opts = {}) {
   }
   if (settings.seed) body.seed = +settings.seed;
   if (settings.max) body.max_tokens = +settings.max;
-  if (finishing) {                                     // low and fixed: the answer is read off what was worked out (#5508)
+  if (finishing && !opts.agent) {                      // low and fixed: the answer is read off what was worked out (#5508)
     body.temperature = 0.2;
     delete body.top_p; delete body.top_k;
   }
@@ -1776,6 +1826,7 @@ async function generateReply(opts = {}) {
   if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;
+  let toolCalls = [], finishReason = null;
   const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
   try {
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
@@ -1826,6 +1877,14 @@ async function generateReply(opts = {}) {
         }
         const d = (j.choices && j.choices[0] && j.choices[0].delta) || {};
         const lastTool = m.tools && m.tools.length ? m.tools[m.tools.length - 1] : null;   // a new round after a tool
+        if (d.tool_calls) {
+          for (const tc of d.tool_calls) {
+            const at = tc.index ?? toolCalls.length;
+            toolCalls[at] = {id: tc.id || `call_${at}`, name: tc.function && tc.function.name,
+                             arguments: (tc.function && tc.function.arguments) || "{}"};
+          }
+        }
+        if (j.choices && j.choices[0] && j.choices[0].finish_reason) finishReason = j.choices[0].finish_reason;
         if (d.reasoning_content) {
           if (!firstAt) firstAt = performance.now();
           if (!thinkStart) thinkStart = performance.now();
@@ -1846,6 +1905,14 @@ async function generateReply(opts = {}) {
     else { m.error = e.message || String(e); toast("error", tr("toast.requestFailed", "The request failed"), m.error, 6000); }
   }
   const cut = busy.cut;                                      // an interjection ended it: kept as written, marked interrupted
+  if (agentOn && finishReason === "tool_calls" && toolCalls.length && !m.stopped && !m.error && !cut) {
+    const round = opts.round || 0;
+    if (round >= 8) {
+      m.meta = `${m.meta || ""} · ${tr("chat.agentLimit", "已达工具轮次上限")}`;
+    } else if (await runAgentRound(el, m, toolCalls, round)) {
+      return generateReply({into: m, agent: true, round: round + 1});
+    }
+  }
   if (cut) m.interrupted = true;
   if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
   const n = usage ? usage.completion_tokens : null;
@@ -2028,6 +2095,7 @@ function loadDrawer(s = settings) {
   $("s-esp").setAttribute("aria-checked", String(s.esp !== false));
   $("esp-row").hidden = !projectionLoaded();
   $("s-mcp").setAttribute("aria-checked", String(s.mcp !== false));
+  $("s-agent").setAttribute("aria-checked", String(!!s.agentTuning));
   $("s-share").setAttribute("aria-checked", String(sharedOn));
   $("s-list").setAttribute("aria-checked", String(!!s.chatList));
   $("s-edit").setAttribute("aria-checked", String(!!s.chatEdit));
@@ -2090,7 +2158,7 @@ function outputs() {
 for (const b of $("s-thinking").children) b.onclick = () => { for (const x of $("s-thinking").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const b of $("s-busy").children) b.onclick = () => { for (const x of $("s-busy").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const id of ["s-temp", "s-topp", "s-topk"]) $(id).oninput = outputs;
-for (const id of ["s-math", "s-show", "s-esp", "s-mcp", "s-share", "s-list", "s-edit"]) {
+for (const id of ["s-math", "s-show", "s-esp", "s-mcp", "s-share", "s-list", "s-edit", "s-agent"]) {
   $(id).onclick = () => $(id).setAttribute("aria-checked", String($(id).getAttribute("aria-checked") !== "true"));
 }
 $("s-reset").onclick = () => loadDrawer(DEFAULTS);
@@ -2101,6 +2169,7 @@ $("s-apply").onclick = async () => {
   settings = {thinking: segValue("s-thinking") || "high", temperature: +$("s-temp").value, top_p: +$("s-topp").value,
               top_k: +$("s-topk").value, max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
               math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
+              agentTuning: checked("s-agent"),
               chatList: locked ? !!prev.chatList : checked("s-list"), chatEdit: locked ? !!prev.chatEdit : checked("s-edit"),
               whileBusy: segValue("s-busy") || "wait"};
   store.set("sampling", settings);

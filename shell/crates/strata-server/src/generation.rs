@@ -63,7 +63,7 @@ pub fn spawn_generation(
     endpoint: &'static str,
     stream: bool,
 ) -> mpsc::Receiver<OutEvent> {
-    if state.settings.parallel > 1 {
+    if state.engine.parallel() > 1 {
         crate::generation_batch::spawn_batch_generation(state, ids, settings, request_id, endpoint, stream)
     } else {
         spawn_single_generation(state, ids, settings, request_id, endpoint, stream)

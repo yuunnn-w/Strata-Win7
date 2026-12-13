@@ -39,6 +39,17 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/vram", post(vram))
         .route("/v1/load", post(load))
         .route("/v1/unload", post(unload))
+        .route("/api/agent/status", get(agent_status))
+        .route("/api/agent/config", get(agent_config))
+        .route("/api/agent/schema", get(agent_schema))
+        .route("/api/agent/performance", get(agent_performance))
+        .route("/api/agent/log", get(agent_log))
+        .route("/api/agent/last_report", get(agent_last_report))
+        .route("/api/agent/preview", post(agent_preview))
+        .route("/api/agent/apply", post(agent_apply))
+        .route("/api/agent/restart", post(agent_restart))
+        .route("/api/agent/rollback", post(agent_rollback))
+        .route("/api/agent/benchmark", post(agent_benchmark))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/completions", post(completions));
 
@@ -156,7 +167,7 @@ fn engine_health(state: &AppState) -> EngineHealth {
             crate::engine::EngineState::Failed => "failed",
         },
         ready: st == crate::engine::EngineState::Ready,
-        context: state.settings.ctx,
+        context: state.ctx(),
         queue_depth: (state.settings.max_queue - state.queue.available_permits()) as u32,
         version: info_version,
         last_error: None,
@@ -173,10 +184,14 @@ fn engine_health(state: &AppState) -> EngineHealth {
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
     let mut engine = engine_health(&state);
+    if state.is_restarting() {
+        engine.state = "restarting".into();
+        engine.ready = false;
+    }
     engine.last_error = state.engine.last_error().await;
-    let vision_on = state.settings.vision_enabled
-        && state.settings.mmproj.is_some()
-        && state.settings.vision_exe.as_ref().is_some_and(|p| p.is_file());
+    let vision_on = state.live().vision_enabled
+        && state.live().mmproj.is_some()
+        && state.live().vision_exe.as_ref().is_some_and(|p| p.is_file());
     Json(HealthResponse {
         status: if engine.ready { "ok" } else { "degraded" },
         model: state.settings.model_name.clone(),
@@ -188,8 +203,8 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
         vision: VisionHealth {
             enabled: vision_on,
             reader: "cpu",
-            mmproj: state.settings.mmproj.as_ref().map(|p| p.display().to_string()),
-            gpu: state.settings.vision_gpu,
+            mmproj: state.live().mmproj.as_ref().map(|p| p.display().to_string()),
+            gpu: state.live().vision_gpu,
         },
         uptime_s: state.started.elapsed().as_secs(),
     })
@@ -242,14 +257,14 @@ async fn props(State(state): State<Arc<AppState>>) -> Json<PropsResponse> {
     Json(PropsResponse {
         model_name: state.settings.model_name.clone(),
         model_dir: state.settings.model_dir.as_ref().map(|p| p.display().to_string()),
-        context: state.settings.ctx,
+        context: state.ctx(),
         server_version: env!("CARGO_PKG_VERSION"),
         strata_version: crate::UPSTREAM_VERSION,
         engine_version: state.engine.version(),
         cuda: "11.4",
         arch: "sm_86",
         thinking: true,
-        vision: state.settings.vision_enabled && state.settings.mmproj.is_some(),
+        vision: state.live().vision_enabled && state.live().mmproj.is_some(),
         config: state.settings.config_path.as_ref().map(|p| p.display().to_string()),
         engine_args: state.settings.engine_args,
         tokenizer: state.tokenizer.as_ref().map(|t| TokenizerInfo {
@@ -377,8 +392,8 @@ async fn metrics_body(state: &AppState) -> serde_json::Value {
     );
     let mut engine = json!({
         "model": state.settings.model_name,
-        "max_context": state.settings.ctx,
-        "images": state.settings.vision_enabled && state.settings.mmproj.is_some(),
+        "max_context": state.ctx(),
+        "images": state.live().vision_enabled && state.live().mmproj.is_some(),
         "version": crate::UPSTREAM_VERSION,
         "state": if loaded { "loaded" } else { "unloaded" },
         "kind": state.settings.engine_kind.as_str(),
@@ -524,7 +539,7 @@ async fn slots(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
     let prompt = log.front().map(|r| r.prompt_tokens).unwrap_or(0);
     Json(json!([{
         "id": 0,
-        "n_ctx": state.settings.ctx,
+        "n_ctx": state.ctx(),
         "is_processing": loaded && active > 0,
         "n_prompt_tokens": prompt,
     }]))
@@ -616,7 +631,7 @@ async fn load(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
         return r;
     }
     match state.engine.load().await {
-        Ok(()) => Json(json!({"status": "loaded", "context": state.settings.ctx})).into_response(),
+        Ok(()) => Json(json!({"status": "loaded", "context": state.ctx()})).into_response(),
         Err(e) => err(StatusCode::SERVICE_UNAVAILABLE, "engine_unavailable", e.to_string(), None),
     }
 }
@@ -859,7 +874,7 @@ async fn chat_completions(
             }
         }
     } else {
-        let Some(vision) = state.vision.clone() else {
+        let Some(vision) = state.vision_snapshot() else {
             return err(StatusCode::BAD_REQUEST, "invalid_request_error", "this server has no vision reader configured", Some("unsupported_parameter"));
         };
         match vision.prepare(&image_urls, state.settings.allow_remote_images).await {
@@ -884,19 +899,19 @@ async fn chat_completions(
     }
 
     let prompt_len = ids.len() as u32;
-    if prompt_len >= state.settings.ctx {
+    if prompt_len >= state.ctx() {
         return err(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
-            format!("prompt is {prompt_len} tokens, at or beyond the {}-token context", state.settings.ctx),
+            format!("prompt is {prompt_len} tokens, at or beyond the {}-token context", state.ctx()),
             Some("context_length_exceeded"),
         );
     }
     let max_new = req
         .max_completion_tokens
         .or(req.max_tokens)
-        .unwrap_or_else(|| (state.settings.ctx - prompt_len).min(8192))
-        .min(state.settings.ctx - prompt_len)
+        .unwrap_or_else(|| (state.ctx() - prompt_len).min(8192))
+        .min(state.ctx() - prompt_len)
         .max(1);
 
     let permit = match queue_permit(&state).await {
@@ -1083,10 +1098,10 @@ async fn completions(
     };
     let ids = tokenizer.encode(&prompt, true);
     let prompt_len = ids.len() as u32;
-    if prompt_len >= state.settings.ctx {
+    if prompt_len >= state.ctx() {
         return err(StatusCode::BAD_REQUEST, "invalid_request_error", "prompt is longer than the context", Some("context_length_exceeded"));
     }
-    let max_new = req.max_tokens.unwrap_or_else(|| (state.settings.ctx - prompt_len).min(4096)).min(state.settings.ctx - prompt_len).max(1);
+    let max_new = req.max_tokens.unwrap_or_else(|| (state.ctx() - prompt_len).min(4096)).min(state.ctx() - prompt_len).max(1);
     let permit = match queue_permit(&state).await {
         Ok(p) => p,
         Err((status, kind, msg)) => return err(status, kind, msg, Some("queue_full")),
@@ -1199,4 +1214,211 @@ async fn completions(
     Sse::new(event_stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(10)).text("keep-alive"))
         .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Tuning tools (`/api/agent/*`): every operation is implemented in agent.rs;
+// these handlers only authenticate, take the operation lock and shape the JSON.
+// ---------------------------------------------------------------------------
+
+fn agent_guard(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if !state.settings.agent_enabled {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "the tuning tools are disabled ([agent] enabled = false)",
+            None,
+        ));
+    }
+    if let Some(token) = &state.settings.agent_token {
+        let presented = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::to_string);
+        if presented.as_deref() != Some(token.as_str()) {
+            return Err(err(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "the tuning tools need the [agent] token as a bearer token",
+                None,
+            ));
+        }
+        return Ok(());
+    }
+    authorize(state, headers)
+}
+
+async fn agent_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    let path = crate::agent::read_config(&state)
+        .map(|(p, _, _)| p)
+        .or_else(|_| state.settings.config_path.clone().map(|p| p.display().to_string()).ok_or(()));
+    let config_path = state.settings.config_path.clone();
+    let last_good = config_path.as_ref().map(|p| p.with_extension("last-good").exists());
+    let values = crate::agent::read_config(&state).map(|(_, _, f)| crate::agent::current_values(&f)).ok();
+    Json(json!({
+        "ok": true,
+        "restarting": state.is_restarting(),
+        "engine": {
+            "state": format!("{:?}", state.engine.state()),
+            "parallel": state.engine.parallel(),
+            "generation": state.engine.generation(),
+            "version": state.engine.version(),
+            "info": state.engine.info(),
+        },
+        "live": {
+            "ctx": state.ctx(),
+            "parallel": state.engine.parallel(),
+            "vision_enabled": state.live().vision_enabled,
+            "vision_gpu": state.live().vision_gpu,
+        },
+        "config": {
+            "path": path,
+            "last_good_exists": last_good,
+            "values": values,
+        },
+        "metrics": metrics_body(&state).await,
+    }))
+    .into_response()
+}
+
+async fn agent_config(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    match crate::agent::read_config(&state) {
+        Ok((path, text, file)) => {
+            let last_good = state.settings.config_path.as_ref().map(|p| p.with_extension("last-good").exists());
+            Json(json!({
+                "ok": true,
+                "path": path,
+                "text": text,
+                "values": crate::agent::current_values(&file),
+                "last_good_exists": last_good,
+            }))
+            .into_response()
+        }
+        Err(e) => err(StatusCode::BAD_REQUEST, "invalid_request_error", e, None),
+    }
+}
+
+async fn agent_schema(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    Json(crate::agent::schema_report(&state)).into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AgentLogQuery {
+    lines: Option<usize>,
+}
+
+async fn agent_log(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<AgentLogQuery>) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    let lines = q.lines.unwrap_or(120).clamp(1, 500);
+    let path = state.engine.log_path();
+    let entries = if path.is_some() { crate::agent::log_tail(&state, lines) } else { Vec::new() };
+    Json(json!({"ok": true, "path": path, "lines": entries})).into_response()
+}
+
+async fn agent_performance(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    let m = metrics_body(&state).await;
+    Json(json!({
+        "ok": true,
+        "requests": m.get("requests").cloned().unwrap_or(json!([])),
+        "totals": m.get("totals").cloned().unwrap_or(json!({})),
+        "live": m.get("live").cloned().unwrap_or(json!({})),
+    }))
+    .into_response()
+}
+
+async fn agent_last_report(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    Json(json!({"ok": true, "restarting": state.is_restarting(), "report": state.last_agent_report()})).into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AgentSetBody {
+    set: serde_json::Map<String, serde_json::Value>,
+}
+
+async fn agent_preview(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<AgentSetBody>) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    match crate::agent::parse_changes(&body.set) {
+        Ok(changes) => Json(crate::agent::preview(&state, &changes)).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, "invalid_request_error", e, None),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AgentApplyBody {
+    set: serde_json::Map<String, serde_json::Value>,
+    base_hash: Option<String>,
+    /// Test hook: fail the health gate on purpose to exercise the rollback path.
+    simulate_failure: Option<bool>,
+    /// Test hook: fail the rollback spawn too, exercising the fatal branch.
+    simulate_rollback_failure: Option<bool>,
+}
+
+async fn agent_apply(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<AgentApplyBody>) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    let changes = match crate::agent::parse_changes(&body.set) {
+        Ok(c) => c,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "invalid_request_error", e, None),
+    };
+    let _op = state.agent.op.lock().await;
+    Json(crate::agent::apply_with_failure_hook(&state, changes, body.base_hash.as_deref(), body.simulate_failure.unwrap_or(false), body.simulate_rollback_failure.unwrap_or(false)).await).into_response()
+}
+
+async fn agent_restart(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    let _op = state.agent.op.lock().await;
+    Json(crate::agent::restart(&state).await).into_response()
+}
+
+async fn agent_rollback(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    let _op = state.agent.op.lock().await;
+    Json(crate::agent::rollback(&state).await).into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AgentBenchmarkBody {
+    prompt: Option<String>,
+    max_tokens: Option<u32>,
+    runs: Option<u32>,
+}
+
+async fn agent_benchmark(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<AgentBenchmarkBody>) -> Response {
+    if let Err(r) = agent_guard(&state, &headers) {
+        return r;
+    }
+    let _op = state.agent.op.lock().await;
+    let max_tokens = body.max_tokens.unwrap_or(128).clamp(1, 1024);
+    let runs = body.runs.unwrap_or(2).clamp(1, 5);
+    Json(crate::agent::benchmark(&state, body.prompt.as_deref(), max_tokens, runs).await).into_response()
+}
+
+/// The benchmark tool reuses the real chat path (same validation, tokenizer and request log).
+pub(crate) async fn run_chat_for_agent(state: Arc<AppState>, req: crate::api::ChatRequest) -> Response {
+    chat_completions(State(state), HeaderMap::new(), Json(req)).await
 }

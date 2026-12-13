@@ -48,6 +48,8 @@ fn settings() -> Settings {
         allowed_hosts: Vec::new(),
         web_dir: None,
         config_path: None,
+        agent_enabled: true,
+        agent_token: None,
         engine_args: 0,
     }
 }

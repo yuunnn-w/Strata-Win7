@@ -114,3 +114,24 @@ strata-win7-<version>-x64/
 
 模型权重与 `mmproj-BF16.gguf` 不随发布包分发，按 `MODEL.txt` 取；
 `expert-profile.bin`、`draft_vocab.bin` 由 `-MetadataDir` 指定时附带（它们由权重派生，不是权重本体）。
+
+## 9. 调参 Agent（0.2.3）
+
+自包含的三层协同，工具实现只在服务器进程内；浏览器只显示与转发。
+
+```
+WebUI（开关、注入、Agent Loop、工具卡片）
+        │  tools[] + 系统提示词；tool_calls → 执行 → 结果回填（≤8 轮）
+        ▼
+strata-server.exe  agent.rs
+        │  schema 白名单 → TOML 行级补丁（保留注释）→ 备份 → EngineConfig/Live 替换
+        │  重启健康门（READY + 1-token smoke）→ 失败自动恢复原配置重启；回退失败 = fatal（页面不死）
+        ▼
+profiles/*.toml + strata-engine.exe + strata-vision.exe
+```
+
+关键的可变点：`EngineSupervisor.cfg`（RwLock）与 `parallel`（AtomicU32）在 `reconfigure()` 时整体替换；
+`AppState.live`（RwLock<Live>）承载运行期可变的 ctx/vision 等字段，其余 Settings 不变；
+`AppState.vision`（RwLock<Option<Arc<VisionService>>>）在视觉配置变化时重建（编码器懒启动）。
+`AgentShared.op` 串行化写操作；`agent.restarting` 与 `last_report` 供页面轮询。
+`last-good` 只在启动成功后写入；`rollback` 恢复最近一次修改前的备份，而非仅仅“上次能启动的配置”。

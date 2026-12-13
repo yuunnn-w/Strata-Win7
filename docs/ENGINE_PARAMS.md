@@ -288,3 +288,10 @@ cvec_dir = "per-layer"                               # per-layer | single:L
 **当前外壳的状态**：参数透传可用（如上），但请求级 `cvec=0|1` 与 `experimental_speed_projection`
 字段尚未接入，`/metrics` 也不报告 `cvec`，因此网页里的“实验性速度投影”开关不会显示。
 要按请求切换或观测，需要实现这三项。
+
+## 8. 调参 Agent（工具化改配置）
+
+引擎参数可以由网页里的调参 Agent 或本机程序通过 `/api/agent/*` 修改：白名单校验、
+保留注释的 TOML 行级补丁、重启健康门（READY + 1-token 冒烟）、失败自动回退、
+`run_benchmark` 真实测速对比。端点契约与 `[agent]` 配置段见 [API.md](API.md) 第 7 节；
+网页里的开关（聊天设置 → Agent 调参，默认关）只控制 tools 与基础提示词的注入。
