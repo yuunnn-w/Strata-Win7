@@ -57,10 +57,16 @@ Agent tuning (0.2.3, this project only):
 - Chat settings has an "Agent 调参" switch (off by default). When on, the request carries a tool
   list and a base prompt built from the server's config schema; when off, the request is byte-identical
   to the previous behavior.
-- The page runs the tool loop: the model's `tool_calls` are executed against `/api/agent/*` (config
-  read/preview/apply/restart/rollback, status, logs, benchmarks) and the results go back into the
-  conversation using the existing tool-round history model. Cards show diffs, restart/rollback
-  reports and benchmark tables; `agent-tools.js` is entirely new.
+- The page runs the tool loop (up to 100 rounds): the model's `tool_calls` are executed against
+  `/api/agent/*` (config read/preview/apply/restart/rollback, status, logs, benchmarks) and the
+  results go back into the conversation using the existing tool-round history model. Cards show
+  diffs, restart/rollback reports and benchmark tables; `agent-tools.js` is entirely new.
+- Tool rounds display like Kimi's activity runs: each round's thinking is its own block,
+  interleaved with narration text and tool groups in true order; a running group stays open with
+  an elapsed timer and folds to a one-line summary once the turn settles; segments are patched
+  in place so streaming never rebuilds an open card.
+- The sidebar's chat rows fill the sidebar and show a relative time on the right (hover swaps it
+  for the pin/rename/delete actions).
 
 ## What is not used
 

@@ -1388,16 +1388,123 @@ function hydrateToolImages(root) {
 function answerMarkdown(text) {
   return settings.math ? StrataMath.markdown(text, markdown) : markdown(text);
 }
-function answerHtml(m) {
-  if (!m.tools || !m.tools.length) return answerMarkdown(m.text || "");
-  let html = "", pos = 0;
-  m.tools.forEach((t, k) => {
-    const at = Math.min(Math.max(t.at || 0, pos), m.text.length);
-    if (at > pos) html += answerMarkdown(m.text.slice(pos, at));
+function answerHtml(m, live = false) {
+  const segs = answerSegments(m, live);
+  return segs.map((seg) => seg.kind === "text" ? answerMarkdown(seg.text) : seg.html).join("");
+}
+
+// In an agent turn each round's reasoning is its own collapsible block, interleaved with the tool
+// calls and narration text in the order they happened (thinking, then text, then tools, per round).
+function thinkChunkHtml(text, start, m) {
+  const key = String(start);
+  const open = m.thinkOpen && m.thinkOpen[key] !== undefined ? !!m.thinkOpen[key] : !!settings.show;
+  return `<details class="st-collapse st-think-chunk" data-think="${key}"${open ? " open" : ""}>` +
+    `<summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-chunk__title">${esc(tr("think.chunk", "思考"))}</span>` +
+    `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary>` +
+    `<div class="think-chunk__body">${esc(text)}</div></details>`;
+}
+
+// Assistant answers are rendered as segments (thinking / text / card / group). Each segment keeps
+// its DOM node while its HTML is unchanged, so token streaming only touches the trailing segment
+// (no flicker, expanded details stay open, scroll does not jump).
+function answerSegments(m, live) {
+  const tools = m.tools || [];
+  const reason = m.agentMode ? (m.reasoning || "") : "";
+  if (!tools.length && !m.agentMode) return [{key: "seg0", kind: "text", text: m.text || ""}];
+  const segs = [];
+  const clamp = (v, lo, hi) => Math.min(Math.max(v || 0, lo), hi);
+  const pushThink = (from, to) => {
+    if (to <= from) return;
+    const text = reason.slice(from, to).trim();
+    if (!text) return;
+    segs.push({key: `seg${segs.length}`, kind: "think", html: thinkChunkHtml(text, from, m)});
+  };
+  let pos = 0, rpos = 0;
+  for (let k = 0; k < tools.length; k++) {
+    const t = tools[k];
+    const at = clamp(t.at, pos, m.text.length);
+    const rat = clamp(t.rat, rpos, reason.length);
+    const group = [t];
+    let j = k + 1;
+    if (t.agent && t.round != null) {
+      while (j < tools.length) {
+        const u = tools[j];
+        if (u.agent && u.round != null && clamp(u.at, pos, m.text.length) === at && clamp(u.rat, rpos, reason.length) === rat) { group.push(u); j++; } else break;
+      }
+    }
+    pushThink(rpos, rat);
+    rpos = rat;
+    if (at > pos) segs.push({key: `seg${segs.length}`, kind: "text", text: m.text.slice(pos, at)});
     pos = at;
-    html += toolHtml(t, k) + toolImages(t);
-  });
-  return html + answerMarkdown(m.text.slice(pos));
+    const tail = live && j === tools.length && m.text.length <= at && reason.length <= rat;
+    const html = (t.agent && t.round != null && group.length > 1) ? agentGroupHtml(group, k, tail) : toolHtml(t, k) + toolImages(t);
+    segs.push({key: `seg${segs.length}`, kind: "tool", html});
+    k = j - 1;
+  }
+  pushThink(rpos, reason.length);
+  if (pos < m.text.length || !segs.length) segs.push({key: `seg${segs.length}`, kind: "text", text: m.text.slice(pos)});
+  return segs;
+}
+
+function renderAssistantContent(bubble, m, live) {
+  bubble.dataset.segmented = "1";
+  const segs = answerSegments(m, live);
+  const old = new Map();
+  for (const child of Array.from(bubble.children)) {
+    if (child.dataset && child.dataset.segk !== undefined) old.set(child.dataset.segk, child);
+    else child.remove();
+  }
+  const nodes = [];
+  for (const seg of segs) {
+    const html = seg.kind === "text" ? answerMarkdown(seg.text) : seg.html;
+    let node = old.get(seg.key);
+    if (node) old.delete(seg.key);
+    if (!node || node._segHtml !== html) {
+      const fresh = document.createElement("div");
+      fresh.className = "st-seg";
+      fresh.dataset.segk = seg.key;
+      fresh._segHtml = html;
+      fresh.innerHTML = html;
+      hydrateToolImages(fresh);
+      if (settings.math) StrataMath.hydrate(fresh);
+      if (seg.kind === "think") {
+        for (const body of fresh.querySelectorAll(".think-chunk__body")) {
+          const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+          if (body.dataset.holdBottom === "1" && atBottom) body.scrollTop = body.scrollHeight;
+        }
+      }
+      if (node) node.replaceWith(fresh);
+      node = fresh;
+    }
+    nodes.push(node);
+  }
+  for (const gone of old.values()) gone.remove();
+  let ref = bubble.firstElementChild;
+  for (const node of nodes) {
+    if (node === ref) { ref = ref.nextElementSibling; continue; }
+    bubble.insertBefore(node, ref || null);
+  }
+  while (ref) {
+    if (!nodes.includes(ref)) { const next = ref.nextElementSibling; ref.remove(); ref = next; }
+    else ref = ref.nextElementSibling;
+  }
+}
+
+// The live elapsed label of a running tool group ticks once a second without re-rendering.
+let agentTickTimer = null;
+function ensureAgentTicker() {
+  if (agentTickTimer) return;
+  agentTickTimer = setInterval(() => {
+    let any = false;
+    for (const el of document.querySelectorAll(".agent-group .agent-elapsed")) {
+      const start = +el.dataset.start || 0;
+      if (start > 0) { el.textContent = agentFmtDuration(performance.now() - start); any = true; }
+    }
+    if (!any) { clearInterval(agentTickTimer); agentTickTimer = null; }
+  }, 1000);
+}
+function stopAgentTicker() {
+  if (agentTickTimer) { clearInterval(agentTickTimer); agentTickTimer = null; }
 }
 // a tool event from the stream (the `strata_mcp` field of a chunk)
 function onTool(m, x) {
@@ -1414,9 +1521,19 @@ function onTool(m, x) {
 }
 function updateAssistant(el, m, streaming) {
   const det = el.querySelector("details.think");
-  if (m.reasoning) {
+  if (!streaming) {
+    // A saved chat from a turn that was cut off mid-call: nothing is running any more.
+    for (const t of m.tools || []) if (t.state === "running" || t.state === "writing") {
+      t.state = "error"; t.ok = false; t.result = t.result || AGENT_ABORTED_RESULT;
+      t.finishedAt = t.finishedAt || t.startedAt || performance.now();
+    }
+  }
+  const toolsRunning = (m.tools || []).some((t) => t.state === "running");
+  if (m.agentMode) {
+    det.hidden = true;
+  } else if (m.reasoning) {
     det.hidden = false;
-    const thinkingNow = streaming && !m.text && !m.fromThinking;   // finishing a stopped reply thinks no further (#5508)
+    const thinkingNow = streaming && !toolsRunning && !m.text && !m.fromThinking;   // finishing a stopped reply thinks no further (#5508)
     el.querySelector(".think-title").textContent = thinkingNow ? tr("think.now", "Thinking…") :
       m.thinkSecs != null ? tr("think.for", "Thought for {s} s", {s: fmt(m.thinkSecs, 1)}) : tr("think.done", "Thoughts");
     const body = el.querySelector(".thinking");
@@ -1429,12 +1546,28 @@ function updateAssistant(el, m, streaming) {
     if (!thinkingNow && det.open && !det.dataset.touched) { det._auto = true; det.open = false; }
   }
   const bubble = el.querySelector(".st-bubble");
+  const live = streaming && busy && busy.msg === m;
   if (m.error) {
-    bubble.innerHTML = `<div class="msg-error"></div>`;
-    bubble.firstChild.textContent = m.error;
-  } else if (!m.text && streaming && !(m.tools && m.tools.length)) {
+    if (m.text || (m.tools && m.tools.length)) {
+      bubble.innerHTML = "";
+      renderAssistantContent(bubble, m, false);
+      const err = document.createElement("div");
+      err.className = "msg-error";
+      err.textContent = m.error;
+      bubble.appendChild(err);
+    } else {
+      bubble.innerHTML = `<div class="msg-error"></div>`;
+      bubble.firstChild.textContent = m.error;
+    }
+    bubble.classList.remove("cursor");
+  } else if (!m.agentMode && !m.text && streaming && !(m.tools && m.tools.length)) {
     bubble.innerHTML = m.reasoning ? `<span class="muted cursor">${esc(tr("chat.writing", "Writing"))}</span>` : `<span class="cursor"></span>`;
+  } else if ((m.tools && m.tools.length) || m.agentMode) {
+    renderAssistantContent(bubble, m, live);
+    if (streaming && !toolsRunning) bubble.classList.add("cursor"); else bubble.classList.remove("cursor");
+    if (toolsRunning) ensureAgentTicker();
   } else {
+    if (bubble.dataset.segmented) { bubble.innerHTML = ""; delete bubble.dataset.segmented; }
     bubble.innerHTML = answerHtml(m);
     hydrateToolImages(bubble);
     if (settings.math) StrataMath.hydrate(bubble);
@@ -1561,12 +1694,40 @@ $("chat").addEventListener("click", (e) => {
   const mf = e.target.closest("[data-msg-finish]");
   if (mf) { const m = messages[+mf.closest(".st-msg").dataset.i]; if (m) finishFromThinking(m); return; }
   // a tool block: its open state lives in the message (the answer is rebuilt while it streams), so the click sets it
+  const thSum = e.target.closest(".st-think-chunk > summary");
+  if (thSum) {
+    e.preventDefault();
+    const el = thSum.closest(".st-msg"), m = messages[+el.dataset.i];
+    if (!m) return;
+    m.thinkOpen = m.thinkOpen || {};
+    m.thinkOpen[thSum.parentElement.dataset.think] = !thSum.parentElement.open;
+    updateAssistant(el, m, !!busy && busy.msg === m);
+    return;
+  }
+  const grpSum = e.target.closest(".agent-group > summary");
+  if (grpSum) {
+    e.preventDefault();
+    const el = grpSum.closest(".st-msg"), m = messages[+el.dataset.i], t = m && m.tools && m.tools[+grpSum.parentElement.dataset.group];
+    if (!t) return;
+    t.groupOpen = !grpSum.parentElement.open;
+    updateAssistant(el, m, !!busy && busy.msg === m);
+    return;
+  }
   const sum = e.target.closest(".tool-call > summary");
   if (sum) {
     e.preventDefault();
-    const el = sum.closest(".st-msg"), m = messages[+el.dataset.i], t = m && m.tools && m.tools[+sum.parentElement.dataset.tool];
+    const el = sum.closest(".st-msg"), m = messages[+el.dataset.i], k = +sum.parentElement.dataset.tool;
+    const t = m && m.tools && m.tools[k];
     if (!t) return;
     t.open = !t.open;
+    if (t.agent && t.round != null && m.tools.length) {
+      let lead = k;
+      while (lead > 0) {
+        const u = m.tools[lead - 1], cur = m.tools[lead];
+        if (u.agent && u.round === cur.round && u.at === cur.at) lead -= 1; else break;
+      }
+      if (m.tools[lead]) m.tools[lead].groupOpen = true;
+    }
     updateAssistant(el, m, !!busy && busy.msg === m);
   }
 });
@@ -1614,15 +1775,31 @@ function assistantMessages(m) {
               tool_calls: calls.map((t) => ({id: t.id, type: "function", function: {name: t.name, arguments: JSON.stringify(t.arguments || {})}}))});
     for (const t of calls) {
       const pictures = t.vision ? (t.images || []).filter((im) => safeToolMedia(im.url)) : [];
-      const content = pictures.length ? [{type: "text", text: t.result}, ...pictures.map((im) =>
-        ({type: "image_url", image_url: {url: "strata-tool-media:" + im.url.split("/").pop()}}))] : t.result;
+      const text = agentResultForModel(t);
+      const content = pictures.length ? [{type: "text", text}, ...pictures.map((im) =>
+        ({type: "image_url", image_url: {url: "strata-tool-media:" + im.url.split("/").pop()}}))] : text;
       out.push({role: "tool", tool_call_id: t.id, content});
     }
     pos = at;
   }
   const rest = m.text.slice(pos).trim();
   if (rest) out.push({role: "assistant", content: rest});
+  elideOldToolResults(out);
   return out;
+}
+
+// K-1: every round used to resend every tool result at full length, so eight rounds filled the
+// context of a 4–8K model. Keep the newest two results whole and cap the whole message at ~8K
+// characters; older ones become one line, so the role/tool_call_id pairs stay intact.
+function elideOldToolResults(out) {
+  const tools = out.filter((msg) => msg.role === "tool" && typeof msg.content === "string");
+  let total = tools.reduce((n, msg) => n + msg.content.length, 0);
+  if (total <= 8000) return;
+  for (let i = 0; i < tools.length - 2 && total > 8000; i++) {
+    if (tools[i].content.length <= 300) continue;
+    total -= tools[i].content.length - 300;
+    tools[i].content = `${tools[i].content.slice(0, 300)}…[结果已省略]`;
+  }
 }
 
 function busyHint() {
@@ -1640,13 +1817,15 @@ function setBusy(on) {
                                          : on ? busyHint() : tr("composer.newline", "Shift+Enter: new line");
   if (settings.chatEdit) syncActions();                 // the buttons follow the state: none under the answer being written
   $("s-list").disabled = $("s-edit").disabled = !!busy || !!panel;      // they change the messages on the screen
+  const sAgent = $("s-agent");
+  if (sAgent) sAgent.disabled = !!busy;
   renderUndoBar();
   renderPending();
 }
 
 // A message sent while an answer is being written (#4004). "queue": it waits and goes when the answer is done. "interject": the
-// answer stops where it is (what is written stays, marked interrupted) and the message goes at once; if a tool is running, the
-// tool finishes first. Only one message waits. Off by default: with "wait" the page does nothing, as before.
+// answer stops where it is (what is written stays, marked interrupted) and the message goes at once; if a write tool is
+// running, that write finishes first. Only one message waits. Off by default: with "wait" the page does nothing, as before.
 function park(p, own) {
   if (!parksWhileBusy()) return;
   if (pending) { toast("warn", tr("pending.one", "A message is already waiting"), tr("pending.oneText", "Take it back or wait until it is sent.")); return; }
@@ -1657,7 +1836,8 @@ function park(p, own) {
 }
 function requestCut() {
   if (!busy || busy.cut) return;
-  if ((busy.msg.tools || []).some((t) => t.state === "running")) { busy.cutAfterTool = true; return; }   // let the tool finish
+  // K-3: a write (apply/restart/rollback) is not cancelled; the answer stops as soon as it ends.
+  if (busy.writeInFlight) { busy.cutAfterTool = true; busy.interject = true; return; }
   busy.cut = true;
   busy.controller.abort();
 }
@@ -1746,201 +1926,317 @@ function finishFromThinking(m) {
   clearUndo();
   return generateReply({into: m});
 }
-let agentCtx = {schema: null, status: null, prompt: null};
+let agentCtx = {schema: null, status: null, prompt: null, warned: false};
 async function ensureAgentContext(force = false) {
   if (!settings.agentTuning) return null;
   if (!force && agentCtx.prompt) return agentCtx.prompt;
-  const [schema, status] = await Promise.all([
-    fetch("/api/agent/schema", {headers: headers()}).then((r) => r.json()),
-    fetch("/api/agent/status", {headers: headers()}).then((r) => r.json()),
-  ]);
-  agentCtx = {schema, status, prompt: agentBasePrompt(schema.entries || [], status)};
-  return agentCtx.prompt;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 10000);
+  try {
+    const [sr, st] = await Promise.all([
+      fetch("/api/agent/schema", {headers: headers(true), signal: ctl.signal}),
+      fetch("/api/agent/status", {headers: headers(true), signal: ctl.signal}),
+    ]);
+    if (!sr.ok || !st.ok) {
+      const code = !sr.ok ? sr.status : st.status;
+      const why = code === 404 ? tr("agent.err.disabled", "调参工具未启用（[agent] enabled = false）")
+        : (code === 401 || code === 403) ? tr("agent.err.auth", "调参工具需要 API 密钥或 [agent] token")
+        : `HTTP ${code}`;
+      if (!agentCtx.warned) { agentCtx.warned = true; toast("error", tr("toast.requestFailed", "请求失败"), why, 6000); }
+      agentCtx.prompt = null;
+      return null;
+    }
+    const [schema, status] = await Promise.all([sr.json(), st.json()]);
+    if (!Array.isArray(schema.entries) || !status.engine) { agentCtx.prompt = null; return null; }
+    agentCtx = {schema, status, prompt: agentBasePrompt(schema.entries, status), warned: false};
+    return agentCtx.prompt;
+  } catch (e) {
+    agentCtx.prompt = null;
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 async function runAgentRound(el, m, calls, round) {
-  for (const [i, c] of calls.entries()) {
-    let argsObj = {};
-    try { argsObj = JSON.parse(c.arguments || "{}"); } catch (e) { argsObj = {}; }
-    // Small models sometimes double-encode the nested `set` object as a JSON string.
-    if (argsObj && typeof argsObj.set === "string") {
-      try { argsObj.set = JSON.parse(argsObj.set); } catch (e) { /* the server reports the type error */ }
-    }
+  m.tools = m.tools || [];
+  // One card per call before anything runs, so every tool_call in the history has a result even
+  // when the round is stopped half way (K-6).
+  const now = performance.now();
+  const prev = m.tools.length ? m.tools[m.tools.length - 1] : null;
+  const groupStart = prev && prev.agent && prev.round != null && prev.at === m.text.length && prev.startedAt ? prev.startedAt : now;
+  const started = calls.map((c, i) => {
+    const parsed = agentParseArguments(c.arguments);
     const t = {agent: true, id: c.id || `agent_${round}_${i}`, name: c.name,
-               arguments: argsObj, at: m.text.length, rat: m.reasoning.length, round, state: "running"};
-    m.tools = m.tools || [];
+               arguments: parsed.ok ? parsed.args : {}, at: m.text.length, rat: m.reasoning.length, round, state: "running",
+               startedAt: groupStart};
     m.tools.push(t);
-    updateAssistant(el, m, true); scrollDown();
-    const r = await runAgentTool({name: c.name, arguments: argsObj}, headers);
-    t.ms = r.ms;
-    t.report = r.report;
-    t.state = r.ok ? "done" : "error";
-    t.result = r.report ? JSON.stringify(r.report) : String(r.error || "工具执行失败");
-    if (t.result.length > 6000) t.result = t.result.slice(0, 6000) + " …（结果过长已截断）";
-    if (r.error && !r.report) t.error = r.error;
-    else if (r.report && r.report.error && !r.ok) t.error = typeof r.report.error === "string" ? r.report.error : JSON.stringify(r.report.error);
+    return {call: c, t, parsed};
+  });
+  updateAssistant(el, m, true); scrollDown(); ensureAgentTicker();
+  const run = async (s) => {
+    if (!s.parsed.ok) {                 // P1-7: a broken argument string is reported, not executed as {}
+      s.t.state = "error";
+      s.t.ok = false;
+      s.t.finishedAt = performance.now();
+      s.t.error = s.parsed.error;
+      s.t.report = {ok: false, code: "invalid_arguments", error: s.parsed.error, received: s.parsed.received};
+      s.t.result = JSON.stringify(s.t.report);
+      updateAssistant(el, m, true); scrollDown();
+      return;
+    }
+    const write = !agentToolReadOnly(s.call.name);
+    if (write) busy.writeInFlight = (busy.writeInFlight || 0) + 1;
+    // Stop aborts a read-only request; a write always runs to completion (the server would finish
+    // it anyway, so cancelling only loses the report).
+    const signal = write ? undefined : busy && busy.controller ? busy.controller.signal : undefined;
+    const r = await runAgentTool({name: s.call.name, arguments: s.parsed.args}, headers, signal);
+    if (write) busy.writeInFlight = Math.max(0, (busy.writeInFlight || 1) - 1);
+    s.status = r.status;
+    s.t.ms = r.ms;
+    s.t.report = r.report;
+    s.t.ok = r.ok;
+    s.t.finishedAt = performance.now();
+    s.t.state = r.ok ? "done" : "error";
+    s.t.result = r.report ? JSON.stringify(r.report) : String(r.error || "工具执行失败");
+    if (r.error && !r.report) s.t.error = r.error;
+    else if (r.report && r.report.error && !r.ok) s.t.error = typeof r.report.error === "string" ? r.report.error : JSON.stringify(r.report.error);
     updateAssistant(el, m, true); scrollDown(); saveChat();
-    if (busy && busy.controller.signal.aborted) { t.state = "skipped"; updateAssistant(el, m, false); return false; }
-    if (r.status === 401 || r.status === 403 || r.status === 404) { m.error = `调参工具不可用（HTTP ${r.status}）`; return false; }
+  };
+  // K-5: a round of read-only calls goes out together; any write serializes the round.
+  if (started.every((s) => agentToolReadOnly(s.call.name))) {
+    await Promise.all(started.map(run));
+  } else {
+    for (const s of started) {
+      if (busy.cutAfterTool) {
+        // Stop arrived while a previous write ran: finish that one, do not start another tool.
+        s.t.state = "error";
+        s.t.ok = false;
+        s.t.ms = null;
+        s.t.finishedAt = performance.now();
+        s.t.result = AGENT_ABORTED_RESULT;
+        continue;
+      }
+      await run(s);
+    }
   }
-  if (calls.some((c) => ["apply_config_and_restart", "rollback_config", "restart_engine"].includes(c.name))) {
-    await ensureAgentContext(true);
-  }
+  if (!busy.cutAfterTool && calls.some((c) => AGENT_WRITE_TOOLS.includes(c.name))) await ensureAgentContext(true);
+  if (busy && busy.controller && busy.controller.signal.aborted) return false;
+  const blocked = started.find((s) => s.status === 401 || s.status === 403 || s.status === 404);
+  if (blocked) { m.error = `调参工具不可用（HTTP ${blocked.status}）`; return false; }
   return true;
 }
 
 // an answer for the messages as they are: the last one is a user turn (opts.into: the stopped reply to finish, see finishFromThinking)
+// The tool loop is a loop, not recursion: one `busy` covers the whole turn, and one `finally` clears it however the turn ends.
 async function generateReply(opts = {}) {
   const finishing = !!opts.into;
   const m = opts.into || {role: "assistant", text: "", reasoning: "", time: Date.now()};
-  if (finishing && !opts.agent) { delete m.stopped; delete m.meta; m.fromThinking = true; }
+  if (finishing) { delete m.stopped; delete m.meta; m.fromThinking = true; }
   else messages.push(m);
   renderChat();
   const el = $("chat").lastElementChild;
-  const controller = new AbortController();
-  busy = {controller, msg: m, cut: false, cutAfterTool: false};
+  busy = {controller: new AbortController(), msg: m, cut: false, cutAfterTool: false, interject: false, writeInFlight: 0};
   setBusy(true);
   paintLive();
 
   const agentOn = !!settings.agentTuning;
-  let history = finishing ? (opts.agent ? [...apiMessages(), ...assistantMessages(m)] : finishMessages(m)) : apiMessages();
-  if (agentOn) {
-    const prompt = await ensureAgentContext();
-    if (prompt) history = [{role: "system", content: prompt}, ...history];
-  }
-  const body = {model: health.model, messages: history, stream: true,
-                reasoning_effort: opts.agent ? settings.thinking : finishing ? "off" : settings.thinking};
-  if (agentOn) body.tools = AGENT_TOOLS.map(agentToolDecl);
-  if (!finishing) body.reasoning_effort = thinkingForFamily(settings.thinking);
-  if (!(settings.temperature > 0)) {
-    body.temperature = 0;
-  } else if (!samplingUntouched(settings)) {
-    Object.assign(body, {temperature: +settings.temperature, top_p: +settings.top_p, top_k: +settings.top_k});
-  }
-  if (settings.seed) body.seed = +settings.seed;
-  if (settings.max) body.max_tokens = +settings.max;
-  if (finishing && !opts.agent) {                      // low and fixed: the answer is read off what was worked out (#5508)
-    body.temperature = 0.2;
-    delete body.top_p; delete body.top_k;
-  }
-  if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
-  if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
-
-  let firstAt = null, thinkStart = null, usage = null, frame = 0;
-  let toolCalls = [], finishReason = null;
+  if (agentOn) m.agentMode = true;
+  let round = 0, turnTokens = 0;
+  let final = false;                                   // tools are done: answer from what the tools returned
+  let wasCut = false, cleaned = false, frame = 0;
   const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
   try {
-    const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
-                                                   signal: controller.signal});
-    if (!r.ok) {
-      let msg = `HTTP ${r.status}`, code = "";
-      try { const j = await r.json(); msg = j.error.message || msg; code = j.error.code || ""; } catch (e) { /* not json */ }
-      const user = opts.user;
-      if (r.status === 400 && user?.images.length && messages.at(-2) === user &&
-          (code === "invalid_image" || (typeof msg === "string" && msg.startsWith("the image could not be read")))) {
-        // The rejected turn will block later requests if its picture stays in the history (#8447).
-        // This server marks the failure with error.code = invalid_image; the message prefix is the upstream one.
-        messages.splice(-2);
-        busy = null;
-        setBusy(false);
-        returnToComposer(user);
-        renderChat();
-        paintLive();
-        saveChat();
-        toast("error", tr("toast.requestFailed", "The request failed"),
-              tr("toast.pictureDraft", "Remove the unreadable picture from the message box, then send again."), 6000);
-        return;
-      }
-      if (r.status === 401) msg = tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.") + " " + keyFrom();
-      throw new Error(msg);
-    }
-    const reader = r.body.getReader(), dec = new TextDecoder();
-    let buf = "";
     for (;;) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, {stream: true});
-      let nl;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!line.startsWith("data:")) continue;              // ": keep-alive" comments while a long prompt is read
-        const data = line.slice(5).trim();
-        if (data === "[DONE]") continue;
-        let j;
-        try { j = JSON.parse(data); } catch (e) { continue; }
-        if (j.error) throw new Error(j.error.message || tr("toast.engineError", "the engine reported an error"));
-        if (j.usage) usage = j.usage;
-        if (j.strata_mcp) {
-          onTool(m, j.strata_mcp);
-          // an interjection waited for a running tool: it has its result now, so the answer can stop
-          if (busy.cutAfterTool && !busy.cut && !(m.tools || []).some((t) => t.state === "running")) { busy.cut = true; controller.abort(); }
+      const controller = new AbortController();
+      busy.controller = controller;                    // Stop ends this request; the next round gets a fresh controller
+      let history = finishing && round === 0 ? finishMessages(m)
+        : round > 0 ? [...apiMessages(), ...assistantMessages(m)]
+        : apiMessages();
+      let agentReady = false;
+      if (agentOn) {
+        const prompt = await ensureAgentContext();
+        if (prompt) { history = [{role: "system", content: prompt}, ...history]; agentReady = true; }
+      }
+      if (agentOn && final) {
+        // K-2: the system prompt gets the closing instruction; a message after the tool results
+        // would leave the templates that expect `system` first without one.
+        const note = "工具轮次已用完，请基于已有结果作答。";
+        history = history.length && history[0].role === "system" && typeof history[0].content === "string"
+          ? [{role: "system", content: `${history[0].content}\n\n${note}`}, ...history.slice(1)]
+          : [{role: "system", content: note}, ...history];
+      }
+      const body = {model: health.model, messages: history, stream: true,
+                    reasoning_effort: round > 0 ? settings.thinking : finishing ? "off" : settings.thinking};
+      if (agentReady && !final) body.tools = agentToolDecls(agentCtx.schema && agentCtx.schema.entries);
+      if (!finishing) body.reasoning_effort = thinkingForFamily(settings.thinking);
+      if (!(settings.temperature > 0)) {
+        body.temperature = 0;
+      } else if (!samplingUntouched(settings)) {
+        Object.assign(body, {temperature: +settings.temperature, top_p: +settings.top_p, top_k: +settings.top_k});
+      }
+      if (settings.seed) body.seed = +settings.seed;
+      if (settings.max) body.max_tokens = +settings.max;
+      if (finishing && round === 0) {                  // low and fixed: the answer is read off what was worked out (#5508)
+        body.temperature = 0.2;
+        delete body.top_p; delete body.top_k;
+      }
+      if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
+      if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
+
+      let firstAt = null, thinkStart = null, usage = null;
+      let toolCalls = [], finishReason = null;
+      try {
+        const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
+                                                       signal: controller.signal});
+        if (!r.ok) {
+          let msg = `HTTP ${r.status}`, code = "";
+          try { const j = await r.json(); msg = j.error.message || msg; code = j.error.code || ""; } catch (e) { /* not json */ }
+          const user = opts.user;
+          if (r.status === 400 && user?.images.length && messages.at(-2) === user &&
+              (code === "invalid_image" || (typeof msg === "string" && msg.startsWith("the image could not be read")))) {
+            // The rejected turn will block later requests if its picture stays in the history (#8447).
+            // This server marks the failure with error.code = invalid_image; the message prefix is the upstream one.
+            messages.splice(-2);
+            busy = null;
+            setBusy(false);
+            returnToComposer(user);
+            renderChat();
+            paintLive();
+            saveChat();
+            cleaned = true;
+            toast("error", tr("toast.requestFailed", "The request failed"),
+                  tr("toast.pictureDraft", "Remove the unreadable picture from the message box, then send again."), 6000);
+            return;
+          }
+          if (r.status === 401) msg = tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.") + " " + keyFrom();
+          throw new Error(msg);
         }
-        const d = (j.choices && j.choices[0] && j.choices[0].delta) || {};
-        const lastTool = m.tools && m.tools.length ? m.tools[m.tools.length - 1] : null;   // a new round after a tool
-        if (d.tool_calls) {
-          for (const tc of d.tool_calls) {
-            const at = tc.index ?? toolCalls.length;
-            toolCalls[at] = {id: tc.id || `call_${at}`, name: tc.function && tc.function.name,
-                             arguments: (tc.function && tc.function.arguments) || "{}"};
+        const reader = r.body.getReader(), dec = new TextDecoder();
+        let buf = "";
+        for (;;) {
+          const {value, done} = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, {stream: true});
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!line.startsWith("data:")) continue;              // ": keep-alive" comments while a long prompt is read
+            const data = line.slice(5).trim();
+            if (data === "[DONE]") continue;
+            let j;
+            try { j = JSON.parse(data); } catch (e) { continue; }
+            if (j.error) throw new Error(j.error.message || tr("toast.engineError", "the engine reported an error"));
+            if (j.usage) usage = j.usage;
+            if (j.strata_mcp) {
+              onTool(m, j.strata_mcp);
+              // an interjection waited for a running tool: it has its result now, so the answer can stop
+              if (busy.cutAfterTool && !busy.cut && !(m.tools || []).some((t) => t.state === "running")) { busy.cut = true; controller.abort(); }
+            }
+            const d = (j.choices && j.choices[0] && j.choices[0].delta) || {};
+            const lastTool = m.tools && m.tools.length ? m.tools[m.tools.length - 1] : null;   // a new round after a tool
+            if (d.tool_calls) {
+              for (const tc of d.tool_calls) {
+                const at = tc.index ?? toolCalls.length;
+                toolCalls[at] = {id: tc.id || `call_${at}`, name: tc.function && tc.function.name,
+                                 arguments: (tc.function && tc.function.arguments) || "{}"};
+              }
+            }
+            if (j.choices && j.choices[0] && j.choices[0].finish_reason) finishReason = j.choices[0].finish_reason;
+            if (d.reasoning_content) {
+              if (!firstAt) firstAt = performance.now();
+              if (!thinkStart) thinkStart = performance.now();
+              if (lastTool && m.reasoning && lastTool.rat === m.reasoning.length) m.reasoning += "\n\n";
+              m.reasoning += d.reasoning_content;
+            }
+            if (d.content) {
+              if (!firstAt) firstAt = performance.now();
+              if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
+              if (lastTool && m.text && lastTool.at === m.text.length) m.text += "\n\n";
+              m.text += d.content;
+            }
+            if (!frame) frame = requestAnimationFrame(paint);
           }
         }
-        if (j.choices && j.choices[0] && j.choices[0].finish_reason) finishReason = j.choices[0].finish_reason;
-        if (d.reasoning_content) {
-          if (!firstAt) firstAt = performance.now();
-          if (!thinkStart) thinkStart = performance.now();
-          if (lastTool && m.reasoning && lastTool.rat === m.reasoning.length) m.reasoning += "\n\n";
-          m.reasoning += d.reasoning_content;
-        }
-        if (d.content) {
-          if (!firstAt) firstAt = performance.now();
-          if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
-          if (lastTool && m.text && lastTool.at === m.text.length) m.text += "\n\n";
-          m.text += d.content;
-        }
-        if (!frame) frame = requestAnimationFrame(paint);
+      } catch (e) {
+        if (e.name === "AbortError") m.stopped = true;
+        else { m.error = e.message || String(e); toast("error", tr("toast.requestFailed", "The request failed"), m.error, 6000); }
       }
+      const cut = busy.cut;                              // an interjection ended it: kept as written, marked interrupted
+      if (cut) wasCut = true;
+      if (agentOn && !final && finishReason === "tool_calls" && toolCalls.length && !m.stopped && !m.error && !cut) {
+        if (round >= AGENT_MAX_ROUNDS) {
+          // K-2: one last round without tools, so the model finishes the answer from what it has.
+          m.agentLimit = true;
+          final = true;
+          round += 1;
+          continue;
+        }
+        const proceed = await runAgentRound(el, m, toolCalls, round);
+        if (!proceed || busy.cutAfterTool) {
+          // K-3: a stop asked during a write waits for that write, then ends the turn here.
+          if (busy.cut || busy.interject) wasCut = true;
+          else if (!m.error) m.stopped = true;
+          break;
+        }
+        round += 1;
+        continue;
+      }
+      if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
+      const n = usage ? usage.completion_tokens : null;
+      if (n) turnTokens += n;
+      const ended = cut ? tr("chat.interruptedLower", "interrupted") : tr("chat.stoppedLower", "stopped");
+      if (turnTokens && firstAt) {
+        const secs = (performance.now() - firstAt) / 1000;
+        const parts = [];
+        if (health.model) parts.push(health.model);
+        parts.push(tr("chat.tokens", {one: "{n} token", other: "{n} tokens"}, {n: fmt(turnTokens), count: turnTokens}) + (round === 0 && secs > 0.25 ? ` · ${fmt(turnTokens / secs, 1)} tok/s` : ""));
+        if (m.stopped) parts.push(ended);
+        if (projectionLoaded()) parts.push(settings.esp ? tr("chat.projectionOn", "projection on") : tr("chat.projectionOff", "projection off"));
+        m.meta = parts.join(" · ");
+      } else if (m.stopped) {
+        m.meta = cut ? tr("chat.interrupted", "Interrupted") : tr("chat.stopped", "Stopped");
+      }
+      break;
     }
+    if (wasCut) m.interrupted = true;
+    // K-6: a tool that never finished still gets a paired result, so the next round is not a call
+    // without an answer (the old `skipped` state dropped both from the history).
+    stopAgentTicker();
+    for (const t of m.tools || []) if (t.state === "writing" || t.state === "running") {
+      t.state = "error"; t.ms = null; t.result = AGENT_ABORTED_RESULT; t.finishedAt = performance.now();
+    }
+    const ran = (m.tools || []).filter((t) => t.state === "done" || t.state === "error").length;
+    if (ran) m.meta = `${m.meta ? `${m.meta} · ` : ""}${tr("chat.toolCalls", {one: "{n} tool call", other: "{n} tool calls"}, {n: ran})}`;
+    if (m.agentLimit) m.meta = `${m.meta ? `${m.meta} · ` : ""}${tr("chat.agentLimit", "已达工具轮次上限")}`;
+    if (m.limit) m.meta = `${m.meta || ""} · ${tr("chat.toolLimit", "stopped at the limit of {n} tool rounds (mcp.max_rounds)", {n: m.limit})}`;
+    if (m.fromThinking) m.meta = `${m.meta ? `${m.meta} · ` : ""}${tr("chat.fromStoppedThinking", "answer from the stopped thinking")}`;
   } catch (e) {
-    if (e.name === "AbortError") m.stopped = true;
-    else { m.error = e.message || String(e); toast("error", tr("toast.requestFailed", "The request failed"), m.error, 6000); }
-  }
-  const cut = busy.cut;                                      // an interjection ended it: kept as written, marked interrupted
-  if (agentOn && finishReason === "tool_calls" && toolCalls.length && !m.stopped && !m.error && !cut) {
-    const round = opts.round || 0;
-    if (round >= 8) {
-      m.meta = `${m.meta || ""} · ${tr("chat.agentLimit", "已达工具轮次上限")}`;
-    } else if (await runAgentRound(el, m, toolCalls, round)) {
-      return generateReply({into: m, agent: true, round: round + 1});
+    // An unexpected error must end up in the bubble, not leave the turn half shown with the composer idle.
+    if (!m.error) m.error = (e && e.message) || String(e);
+    if (typeof console !== "undefined") console.error("agent turn failed", e);
+  } finally {
+    // K-4: however the turn ended (even an exception in a render), the composer and the scroll lock
+    // are released; the loop above means this runs once per turn, after the last tool round.
+    if (!cleaned) {
+      busy = null;
+      setBusy(false);
+      paintLive();
+      if (frame) cancelAnimationFrame(frame);
+      updateAssistant(el, m, false);
+      saveChat();
+      scrollDown();
+      settlePending(wasCut, !m.stopped && !m.error);
     }
   }
-  if (cut) m.interrupted = true;
-  if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
-  const n = usage ? usage.completion_tokens : null;
-  const ended = cut ? tr("chat.interruptedLower", "interrupted") : tr("chat.stoppedLower", "stopped");
-  if (n && firstAt) {
-    const secs = (performance.now() - firstAt) / 1000;
-    m.meta = `${health.model ? `${health.model} · ` : ""}` + tr("chat.tokens", {one: "{n} token", other: "{n} tokens"}, {n: fmt(n), count: n}) + (secs > 0.25 ? ` · ${fmt(n / secs, 1)} tok/s` : "") + (m.stopped ? ` · ${ended}` : "") +
-             (projectionLoaded() ? (settings.esp ? ` · ${tr("chat.projectionOn", "projection on")}` : ` · ${tr("chat.projectionOff", "projection off")}`) : "");
-  } else if (m.stopped) {
-    m.meta = cut ? tr("chat.interrupted", "Interrupted") : tr("chat.stopped", "Stopped");
-  }
-  for (const t of m.tools || []) if (t.state === "writing" || t.state === "running") { t.state = "skipped"; t.ms = null; }
-  const ran = (m.tools || []).filter((t) => t.state === "done" || t.state === "error").length;
-  if (ran) m.meta = `${m.meta ? `${m.meta} · ` : ""}${tr("chat.toolCalls", {one: "{n} tool call", other: "{n} tool calls"}, {n: ran})}`;
-  if (m.limit) m.meta = `${m.meta || ""} · ${tr("chat.toolLimit", "stopped at the limit of {n} tool rounds (mcp.max_rounds)", {n: m.limit})}`;
-  if (m.fromThinking) m.meta = `${m.meta ? `${m.meta} · ` : ""}${tr("chat.fromStoppedThinking", "answer from the stopped thinking")}`;
-  busy = null;
-  setBusy(false);
-  paintLive();
-  if (frame) cancelAnimationFrame(frame);
-  updateAssistant(el, m, false);
-  saveChat();
-  scrollDown();
-  settlePending(cut, !m.stopped && !m.error);
 }
 
 $("composer").onsubmit = (e) => { e.preventDefault(); send(); };
-$("stop-btn").onclick = () => { if (busy) busy.controller.abort(); };
+$("stop-btn").onclick = () => {
+  if (!busy) return;
+  if (busy.writeInFlight) { busy.cutAfterTool = true; return; }   // a write cannot be cancelled: stop after it
+  busy.controller.abort();
+};
 const composerIme = StrataIme.watch($("input"));    // the Enter that commits an IME conversion does not send (#5071; Safari)
 $("input").addEventListener("keydown", (e) => {
   if (composerIme(e)) return;
@@ -2086,6 +2382,10 @@ const checked = (id) => $(id).getAttribute("aria-checked") === "true";
 const segValue = (id) => { const b = [...$(id).children].find((x) => x.getAttribute("aria-checked") === "true"); return b ? b.dataset.v : null; };
 function loadDrawer(s = settings) {
   syncThinkingUI();
+  fetch("/api/agent/schema", {headers: headers(true)}).then((r) => {
+    const row = $("agent-row");
+    if (row) row.hidden = !r.ok;
+  }).catch(() => {});
   const curThink = thinkingForFamily(s.thinking);
   for (const b of $("s-thinking").children) b.setAttribute("aria-checked", String(b.dataset.v === curThink));
   $("s-temp").value = s.temperature; $("s-topp").value = s.top_p; $("s-topk").value = s.top_k;

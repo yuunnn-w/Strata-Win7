@@ -5,16 +5,16 @@
 - `kv = "int8"`、`kv_resident` 保留 32K（6 GB 为 16K）的 KV 在 VRAM，其余 KV 在 pinned RAM；
 - `ple_io = "direct"`：PLE 表始终从 SSD 读，不占 RAM/VRAM；
 - `expert_cache = "auto"`、`prefill = "auto"`：按空闲显存自动定缓存/块大小；
-- 256K 上下文；6/8 GB 先用 256K 验证，过慢再降 `max_context`；
+- 256K 上下文（16 GB 档 512K）；6/8 GB 先用 256K 验证，过慢再降 `max_context`；
 - 视觉默认开启：`[engine] vision = true`（引擎的 `--vision` 是不带参数的 flag，允许 `GENI`/图片占位）
   加 `[vision]` 指向 `strata-vision.exe` + `mmproj-BF16.gguf`（CPU 编码，不占显存，8 线程）。不需要时把两处关掉。
 
 | 项 | 6 GB 生产 | 8 GB Win7 测试 | 12 GB 本机 | 16 GB 生产 |
 |---|---|---|---|---|
 | 文件 | `strata-6g.toml` | `strata-8g.toml` | `strata-12g.toml` | `strata-16g.toml` |
-| `max_context` | 262144 | 262144 | 262144 | 262144 |
+| `max_context` | 262144 | 262144 | 262144 | **524288** |
 | `kv_resident` | 16384 | 32768 | 32768 | 32768 |
-| `parallel` | 1 | 1 | 1（实测最优） | 2 |
+| `parallel` | 1 | 1 | 1（实测最优） | 1 |
 | DFlash2 | 关 | 关 | **开（spec 8 / conf 0.35）** | **开（spec 8 / conf 0.35）** |
 | 会话缓存 | 2048 MiB / 4 槽 | 4096 / 8 | 4096 / 8 | 8192 / 16 |
 | 会话 spill | 8 GiB | 16 GiB | 32 GiB | 32 GiB |

@@ -134,12 +134,52 @@ select.st-input:hover{border-color:var(--st-accent)}
 .st-toasts{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:10px;z-index:50}
 
 /* Agent tuning cards */
-.agent-diff{font-family:var(--st-mono,monospace);font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;background:var(--st-surface-2,rgba(0,0,0,.04));border-radius:8px;padding:8px 10px;max-height:260px;overflow:auto}
-.agent-diff-add{color:var(--st-success-text,#16803c);display:block}
-.agent-diff-del{color:var(--st-danger-text,#c0392b);display:block;text-decoration:line-through;opacity:.75}
+.agent-diff{font-family:var(--st-font-mono,monospace);font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;background:var(--st-surface-2,rgba(0,0,0,.04));border-radius:8px;padding:8px 10px;max-height:260px;overflow:auto}
+.agent-diff-add{color:var(--st-accent-text,#0c8a60);display:block}
+.agent-diff-del{color:var(--st-danger-text,#b01a2e);display:block;text-decoration:line-through;opacity:.75}
 .agent-table{border-collapse:collapse;font-size:12px;margin:6px 0}
-.agent-table th,.agent-table td{padding:3px 10px 3px 0;text-align:right;border-bottom:1px solid var(--st-border,rgba(0,0,0,.08))}
+.agent-table th,.agent-table td{padding:3px 10px 3px 0;text-align:right;border-bottom:1px solid var(--st-line,rgba(0,0,0,.08))}
 .agent-table th:first-child,.agent-table td:first-child{text-align:left}
 .agent-error{color:var(--st-danger-text,#c0392b);font-size:12px;margin:4px 0;white-space:pre-wrap}
 .agent-log summary{cursor:pointer;font-size:12px;color:var(--st-info-text,#276aa3)}
 .agent-log pre{max-height:280px;overflow:auto;font-size:11px;background:var(--st-surface-2,rgba(0,0,0,.04));padding:8px;border-radius:8px}
+.agent-group__body{display:flex;flex-direction:column;gap:6px;padding-top:2px;background:var(--st-surface,#fff);border-radius:8px}
+.agent-group .agent-tool{margin:0}
+.agent-tool > summary .agent-tool__args{flex:0 1 auto;max-width:34%;overflow:hidden;text-overflow:ellipsis}
+.agent-tool > summary .agent-tool__result{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis}
+.agent-log-pre{max-height:260px;overflow:auto;white-space:pre-wrap}
+@media (max-width:560px){.agent-tool > summary .agent-tool__args{display:none}}
+
+.st-seg {
+  display: contents;
+}
+.st-bubble > .st-seg:first-child > :first-child {
+  margin-top: 0;
+}
+.st-bubble > .st-seg:last-child > :last-child {
+  margin-bottom: 0;
+}
+
+.st-bubble .st-think-chunk {
+  margin: var(--st-s-2) 0;
+  border-color: var(--st-line-soft);
+}
+.st-think-chunk > summary {
+  min-width: 0;
+  padding: 6px 12px;
+  color: var(--st-ink-muted);
+  font-size: var(--st-fs-sm);
+}
+.think-chunk__title {
+  flex: 1;
+  min-width: 0;
+}
+.think-chunk__body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 4px 14px 12px;
+  color: var(--st-ink-soft);
+  font-size: var(--st-fs-sm);
+}

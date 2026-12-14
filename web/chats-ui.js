@@ -86,19 +86,41 @@ function groupName(key) {
   return {pinned: tr("group.pinned", "Pinned"), today: tr("group.today", "Today"), yesterday: tr("group.yesterday", "Yesterday"),
           week: tr("group.week", "Previous 7 days"), month: tr("group.month", "Previous 30 days"), older: tr("group.older", "Older")}[key];
 }
+// Compact relative time like Kimi's session list: just now, 5m, 3h, 2d, 2w, 3mo, 1y.
+function relativeTime(ms) {
+  const t = Number(ms) || 0;
+  const diff = Date.now() - t;
+  if (diff < 60000) return tr("time.justNow", "刚刚");
+  const min = Math.round(diff / 60000);
+  if (min < 60) return `${min}m`;
+  const h = Math.round(diff / 3600000);
+  if (h < 24) return `${h}h`;
+  const d = Math.round(diff / 86400000);
+  if (d < 7) return `${d}d`;
+  if (d < 30) return `${Math.round(d / 7)}w`;
+  if (d < 365) return `${Math.round(d / 30)}mo`;
+  return `${Math.round(d / 365)}y`;
+}
+function fullTime(ms) {
+  const d = new Date(Number(ms) || 0);
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
 function chatItem(c) {
   const t = H.chatTitle(c, untitled());
   const row = node("div", `chat-item${c.id === chatId ? " on" : ""}`);
   row.dataset.id = c.id;
   row.dataset.pinned = String(!!c.pinned);
   row.innerHTML = `<button class="chat-item__title" data-open-chat title="${esc(t)}">${esc(t)}</button>` +
+    `<span class="chat-item__end">` +
+    `<span class="chat-item__time" title="${esc(fullTime(c.time))}">${esc(relativeTime(c.time))}</span>` +
     `<span class="chat-item__actions">` +
     `<button class="st-btn st-btn--icon chat-item__pin" data-pin aria-pressed="${c.pinned ? "true" : "false"}" ` +
     `aria-label="${esc(c.pinned ? tr("sidebar.unpin", "Unpin this chat") : tr("sidebar.pin", "Pin this chat"))}" ` +
     `title="${esc(c.pinned ? tr("sidebar.unpinShort", "Unpin") : tr("sidebar.pinShort", "Pin"))}">${icon("pin")}</button>` +
     `<button class="st-btn st-btn--icon" data-rename aria-label="${esc(tr("sidebar.rename", "Rename this chat"))}" title="${esc(tr("sidebar.renameShort", "Rename"))}">${icon("edit")}</button>` +
     `<button class="st-btn st-btn--icon" data-delete aria-label="${esc(tr("sidebar.delete", "Delete this chat"))}" title="${esc(tr("sidebar.deleteShort", "Delete"))}">${icon("trash")}</button>` +
-    `</span>`;
+    `</span></span>`;
   return row;
 }
 function renderSidebar() {
@@ -492,3 +514,10 @@ function initChats() {
   // a narrow screen starts with the list closed so the chat has room
   setSidebar(store.get("sidebar", true) && !matchMedia("(max-width: 760px)").matches, false);
 }
+
+setInterval(() => {
+  if (!listOn || document.querySelector(".chat-item__input")) return;
+  const q = $("sidebar-search");
+  if (q && document.activeElement === q) return;
+  renderSidebar();
+}, 30000);

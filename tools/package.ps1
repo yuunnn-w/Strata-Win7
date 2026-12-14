@@ -39,6 +39,7 @@ Copy-Item "NOTICE" $stage
 Copy-Item "VERSION" $stage
 Copy-Item "docs\MODEL.txt" $stage
 Copy-Item "docs\WIN7-README.txt" $stage
+Copy-Item "docs\AGENT_GUIDE.md" $stage
 
 # Weight-derived metadata that is not a model file. It comes from a model directory, so it is
 # only copied when one is given; a run without it still produces a usable (weight-free) package.

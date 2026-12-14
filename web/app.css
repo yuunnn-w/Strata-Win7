@@ -413,15 +413,19 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 .sidebar-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .sidebar-group { margin: 0; padding: var(--st-s-3) 8px var(--st-s-1); font-size: var(--st-fs-xs);
                  font-weight: var(--st-fw-bold); letter-spacing: .04em; text-transform: uppercase; color: var(--st-ink-muted); }
-.chat-item { display: flex; align-items: center; gap: 2px; border-radius: var(--st-r-md); }
+.chat-item { display: flex; align-items: center; gap: 2px; width: 100%; min-width: 0; border-radius: var(--st-r-md); }
 .chat-item.on { background: var(--st-surface-2); }
-.chat-item__title { flex: 1; min-width: 0; border: 0; background: transparent; cursor: pointer; text-align: left;
+.chat-item__title { flex: 1 1 auto; min-width: 0; border: 0; background: transparent; cursor: pointer; text-align: left;
                     padding: 8px; color: var(--st-ink-soft); font: 500 var(--st-fs-sm)/1.35 var(--st-font);
                     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-item:hover .chat-item__title { color: var(--st-ink); }
 .chat-item.on .chat-item__title { color: var(--st-ink); font-weight: var(--st-fw-bold); }
-.chat-item__actions { display: flex; gap: 2px; flex: none; opacity: 0; }          /* the buttons come up on hover or focus */
-.chat-item:hover .chat-item__actions, .chat-item:focus-within .chat-item__actions { opacity: 1; }
+.chat-item__end { flex: none; display: flex; align-items: center; }
+.chat-item__time { padding: 0 8px; font-size: var(--st-fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap;
+                   color: var(--st-ink-muted); text-align: right; }
+.chat-item__actions { display: none; gap: 2px; flex: none; }          /* hover: the buttons take the time's place */
+.chat-item:hover .chat-item__actions, .chat-item:focus-within .chat-item__actions { display: flex; }
+.chat-item:hover .chat-item__time, .chat-item:focus-within .chat-item__time { display: none; }
 .chat-item__actions .st-btn--icon { width: 30px; height: 30px; }
 .chat-item__actions .st-btn--icon .st-icon { width: 16px; height: 16px; }
 .chat-item__input { flex: 1; min-width: 0; height: 34px; font-size: var(--st-fs-sm); }

@@ -1218,7 +1218,8 @@ async fn completions(
 
 // ---------------------------------------------------------------------------
 // Tuning tools (`/api/agent/*`): every operation is implemented in agent.rs;
-// these handlers only authenticate, take the operation lock and shape the JSON.
+// these handlers only authenticate, take the read/write lock, start the work in
+// its own task (a dropped request must not cancel a restart) and shape the JSON.
 // ---------------------------------------------------------------------------
 
 fn agent_guard(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
@@ -1249,16 +1250,75 @@ fn agent_guard(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
     authorize(state, headers)
 }
 
+/// A write endpoint reaches the config file and the engine: only a page on this machine (or a host
+/// the operator listed in `[server] allowed_hosts`) may call it, so a DNS-rebinding page cannot
+/// POST `apply` to 127.0.0.1.
+fn agent_host_guard(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    if matches!(name, "127.0.0.1" | "localhost" | "::1")
+        || state.settings.allowed_hosts.iter().any(|h| h == name)
+    {
+        return Ok(());
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "ok": false,
+            "code": "forbidden",
+            "error": format!("Host {host:?} 不是本机地址；写操作只接受 loopback 或 [server] allowed_hosts"),
+        })),
+    )
+        .into_response())
+}
+
+/// The tool layer reads `code` to tell "retry later" from "the arguments are wrong".
+fn agent_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    (status, Json(json!({"ok": false, "code": code, "error": message.into()}))).into_response()
+}
+
+fn agent_busy(state: &AppState) -> Response {
+    let report = state.last_agent_report();
+    let phase = report.as_ref().and_then(|r| r.get("phase")).cloned();
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "ok": false,
+            "code": "busy",
+            "error": "另一个调参操作正在执行（apply/restart/rollback/benchmark 互斥），请稍后再试",
+            "restarting": state.is_restarting(),
+            "phase": phase,
+        })),
+    )
+        .into_response()
+}
+
 async fn agent_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(r) = agent_guard(&state, &headers) {
         return r;
     }
-    let path = crate::agent::read_config(&state)
-        .map(|(p, _, _)| p)
-        .or_else(|_| state.settings.config_path.clone().map(|p| p.display().to_string()).ok_or(()));
+    let read = crate::agent::read_config(&state);
+    let (path, hash, values) = match &read {
+        Ok((path, text, file)) => (
+            Some(path.clone()),
+            Some(crate::agent::hash_text(text)),
+            Some(crate::agent::current_values(file)),
+        ),
+        Err(_) => (
+            state.settings.config_path.as_ref().map(|p| p.display().to_string()),
+            None,
+            None,
+        ),
+    };
     let config_path = state.settings.config_path.clone();
     let last_good = config_path.as_ref().map(|p| p.with_extension("last-good").exists());
-    let values = crate::agent::read_config(&state).map(|(_, _, f)| crate::agent::current_values(&f)).ok();
     Json(json!({
         "ok": true,
         "restarting": state.is_restarting(),
@@ -1277,6 +1337,7 @@ async fn agent_status(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         },
         "config": {
             "path": path,
+            "hash": hash,
             "last_good_exists": last_good,
             "values": values,
         },
@@ -1295,13 +1356,14 @@ async fn agent_config(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
             Json(json!({
                 "ok": true,
                 "path": path,
+                "hash": crate::agent::hash_text(&text),
                 "text": text,
                 "values": crate::agent::current_values(&file),
                 "last_good_exists": last_good,
             }))
             .into_response()
         }
-        Err(e) => err(StatusCode::BAD_REQUEST, "invalid_request_error", e, None),
+        Err(e) => agent_error(StatusCode::BAD_REQUEST, "no_config", e),
     }
 }
 
@@ -1314,6 +1376,8 @@ async fn agent_schema(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
 
 #[derive(Debug, serde::Deserialize)]
 struct AgentLogQuery {
+    max_lines: Option<usize>,
+    /// The older name, accepted for one release (`max_lines` is what the tool declares).
     lines: Option<usize>,
 }
 
@@ -1321,9 +1385,9 @@ async fn agent_log(State(state): State<Arc<AppState>>, headers: HeaderMap, Query
     if let Err(r) = agent_guard(&state, &headers) {
         return r;
     }
-    let lines = q.lines.unwrap_or(120).clamp(1, 500);
+    let lines = q.max_lines.or(q.lines).unwrap_or(120).clamp(1, 500);
     let path = state.engine.log_path();
-    let entries = if path.is_some() { crate::agent::log_tail(&state, lines) } else { Vec::new() };
+    let entries = if path.is_some() { crate::agent::log_tail(&state, lines).await } else { Vec::new() };
     Json(json!({"ok": true, "path": path, "lines": entries})).into_response()
 }
 
@@ -1348,77 +1412,171 @@ async fn agent_last_report(State(state): State<Arc<AppState>>, headers: HeaderMa
     Json(json!({"ok": true, "restarting": state.is_restarting(), "report": state.last_agent_report()})).into_response()
 }
 
+/// `changes: [{path, value}]` is the generated schema; `set: {"section.key": value}` is the older
+/// shape and is accepted for one release.
 #[derive(Debug, serde::Deserialize)]
-struct AgentSetBody {
-    set: serde_json::Map<String, serde_json::Value>,
+struct AgentChangesBody {
+    #[serde(default)]
+    changes: Option<serde_json::Value>,
+    #[serde(default)]
+    set: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-async fn agent_preview(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<AgentSetBody>) -> Response {
+async fn agent_preview(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<AgentChangesBody>) -> Response {
     if let Err(r) = agent_guard(&state, &headers) {
         return r;
     }
-    match crate::agent::parse_changes(&body.set) {
-        Ok(changes) => Json(crate::agent::preview(&state, &changes)).into_response(),
-        Err(e) => err(StatusCode::BAD_REQUEST, "invalid_request_error", e, None),
-    }
+    let changes = match crate::agent::parse_request(body.changes.as_ref(), body.set.as_ref()) {
+        Ok(c) => c,
+        Err(e) => return agent_error(StatusCode::BAD_REQUEST, "invalid_argument", e),
+    };
+    // A preview must not read the file while an apply is between the restart and the file write.
+    let _read = state.agent.op.clone().read_owned().await;
+    Json(crate::agent::preview(&state, &changes)).into_response()
 }
 
 #[derive(Debug, serde::Deserialize)]
 struct AgentApplyBody {
-    set: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    changes: Option<serde_json::Value>,
+    #[serde(default)]
+    set: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The `hash` from `GET /api/agent/config`; a mismatch means another client changed the file.
+    #[serde(default)]
+    expected_hash: Option<String>,
+    /// The older name of `expected_hash`, accepted for one release.
+    #[serde(default)]
     base_hash: Option<String>,
     /// Test hook: fail the health gate on purpose to exercise the rollback path.
+    #[serde(default)]
     simulate_failure: Option<bool>,
-    /// Test hook: fail the rollback spawn too, exercising the fatal branch.
+    /// Test hook: fail the rollback start too, exercising the fatal branch.
+    #[serde(default)]
     simulate_rollback_failure: Option<bool>,
+}
+
+/// What a write endpoint is asked to do; it runs in its own task so a dropped HTTP request (Stop,
+/// a closed tab) cannot cancel it mid-restart.
+enum AgentWrite {
+    Apply {
+        changes: Vec<crate::agent::Change>,
+        expected_hash: Option<String>,
+        simulate_failure: bool,
+        simulate_rollback_failure: bool,
+    },
+    Restart,
+    Rollback,
+}
+
+async fn agent_write(state: &Arc<AppState>, headers: &HeaderMap, op: AgentWrite) -> Response {
+    if let Err(r) = agent_guard(state, headers) {
+        return r;
+    }
+    if let Err(r) = agent_host_guard(state, headers) {
+        return r;
+    }
+    // One write at a time, and never silently queued behind the previous one.
+    let guard = match Arc::clone(&state.agent.op).try_write_owned() {
+        Ok(guard) => guard,
+        Err(_) => return agent_busy(state),
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let task_state = Arc::clone(state);
+    tokio::spawn(async move {
+        let _guard = guard; // held for the whole operation, not by the HTTP handler
+        let report = match op {
+            AgentWrite::Apply {
+                changes,
+                expected_hash,
+                simulate_failure,
+                simulate_rollback_failure,
+            } => {
+                crate::agent::apply_with_hooks(
+                    &task_state,
+                    changes,
+                    expected_hash.as_deref(),
+                    simulate_failure,
+                    simulate_rollback_failure,
+                )
+                .await
+            }
+            AgentWrite::Restart => crate::agent::restart(&task_state).await,
+            AgentWrite::Rollback => crate::agent::rollback(&task_state).await,
+        };
+        task_state.set_agent_report(report.clone());
+        let _ = tx.send(report);
+    });
+    match rx.await {
+        Ok(report) => Json(report).into_response(),
+        // Only a panic inside the operation reaches this: the report is sent before the task ends.
+        Err(_) => agent_error(StatusCode::INTERNAL_SERVER_ERROR, "fatal", "调参操作中断，没有留下报告；请查看引擎日志"),
+    }
 }
 
 async fn agent_apply(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<AgentApplyBody>) -> Response {
     if let Err(r) = agent_guard(&state, &headers) {
         return r;
     }
-    let changes = match crate::agent::parse_changes(&body.set) {
+    if let Err(r) = agent_host_guard(&state, &headers) {
+        return r;
+    }
+    let changes = match crate::agent::parse_request(body.changes.as_ref(), body.set.as_ref()) {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::BAD_REQUEST, "invalid_request_error", e, None),
+        Err(e) => return agent_error(StatusCode::BAD_REQUEST, "invalid_argument", e),
     };
-    let _op = state.agent.op.lock().await;
-    Json(crate::agent::apply_with_failure_hook(&state, changes, body.base_hash.as_deref(), body.simulate_failure.unwrap_or(false), body.simulate_rollback_failure.unwrap_or(false)).await).into_response()
+    let expected_hash = body.expected_hash.or(body.base_hash);
+    agent_write(
+        &state,
+        &headers,
+        AgentWrite::Apply {
+            changes,
+            expected_hash,
+            simulate_failure: body.simulate_failure.unwrap_or(false),
+            simulate_rollback_failure: body.simulate_rollback_failure.unwrap_or(false),
+        },
+    )
+    .await
 }
 
 async fn agent_restart(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(r) = agent_guard(&state, &headers) {
-        return r;
-    }
-    let _op = state.agent.op.lock().await;
-    Json(crate::agent::restart(&state).await).into_response()
+    agent_write(&state, &headers, AgentWrite::Restart).await
 }
 
 async fn agent_rollback(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(r) = agent_guard(&state, &headers) {
-        return r;
-    }
-    let _op = state.agent.op.lock().await;
-    Json(crate::agent::rollback(&state).await).into_response()
+    agent_write(&state, &headers, AgentWrite::Rollback).await
 }
 
 #[derive(Debug, serde::Deserialize)]
 struct AgentBenchmarkBody {
     prompt: Option<String>,
-    max_tokens: Option<u32>,
-    runs: Option<u32>,
+    max_output_tokens: Option<serde_json::Value>,
+    /// The older name, accepted for one release.
+    max_tokens: Option<serde_json::Value>,
+    runs: Option<serde_json::Value>,
+}
+
+/// Numbers sometimes arrive as strings from a model; accept both.
+fn lenient_u32(v: Option<&serde_json::Value>) -> Option<u32> {
+    v.and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok())))
+        .map(|n| n.min(u32::MAX as u64) as u32)
 }
 
 async fn agent_benchmark(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<AgentBenchmarkBody>) -> Response {
     if let Err(r) = agent_guard(&state, &headers) {
         return r;
     }
-    let _op = state.agent.op.lock().await;
-    let max_tokens = body.max_tokens.unwrap_or(128).clamp(1, 1024);
-    let runs = body.runs.unwrap_or(2).clamp(1, 5);
+    let _op = match Arc::clone(&state.agent.op).try_write_owned() {
+        Ok(guard) => guard,
+        Err(_) => return agent_busy(&state),
+    };
+    let max_tokens = lenient_u32(body.max_output_tokens.as_ref()).or_else(|| lenient_u32(body.max_tokens.as_ref())).unwrap_or(128).clamp(1, 1024);
+    let runs = lenient_u32(body.runs.as_ref()).unwrap_or(2).clamp(1, 5);
     Json(crate::agent::benchmark(&state, body.prompt.as_deref(), max_tokens, runs).await).into_response()
 }
 
 /// The benchmark tool reuses the real chat path (same validation, tokenizer and request log).
-pub(crate) async fn run_chat_for_agent(state: Arc<AppState>, req: crate::api::ChatRequest) -> Response {
-    chat_completions(State(state), HeaderMap::new(), Json(req)).await
+/// `headers` carries the first configured API key: with `api_keys` set, an empty HeaderMap would
+/// make the benchmark fail authorization before it ever reaches the engine.
+pub(crate) async fn run_chat_for_agent(state: Arc<AppState>, req: crate::api::ChatRequest, headers: HeaderMap) -> Response {
+    chat_completions(State(state), headers, Json(req)).await
 }

@@ -458,3 +458,146 @@ sys.exit(0)
     assert_eq!(health.status(), StatusCode::OK);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// Tuning tools: the parts that answer before the engine is touched.
+// ---------------------------------------------------------------------------
+
+fn agent_state(config: PathBuf) -> Arc<AppState> {
+    let mut settings = settings();
+    settings.config_path = Some(config);
+    let supervisor = EngineSupervisor::new(strata_engine::EngineConfig::new("python"), 1);
+    Arc::new(AppState::new(settings, None, supervisor))
+}
+
+fn agent_post(uri: &str, body: Value, host: &str) -> Request<Body> {
+    Request::post(uri)
+        .header("host", host)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn agent_config_exposes_the_hash_and_preview_uses_it() {
+    let dir = std::env::temp_dir().join(format!("strata-agent-hash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("strata.toml");
+    std::fs::write(&config, "[engine]\nspec = 8\n").unwrap();
+    let app = strata_server::routes::router(agent_state(config.clone()));
+
+    let config_response = app
+        .clone()
+        .oneshot(Request::get("/api/agent/config").header("host", "127.0.0.1:8080").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(config_response.status(), StatusCode::OK);
+    let body = body_json(config_response).await;
+    let hash = body["hash"].as_str().expect("config reports a hash").to_string();
+    assert!(hash.len() >= 8);
+
+    let preview = app
+        .clone()
+        .oneshot(agent_post(
+            "/api/agent/preview",
+            json!({"changes": [{"path": "engine.spec", "value": 6}]}),
+            "127.0.0.1:8080",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(preview.status(), StatusCode::OK);
+    let body = body_json(preview).await;
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["base_hash"], hash.as_str());
+    assert!(body["diff"].as_array().is_some_and(|d| !d.is_empty()));
+    // A preview never writes the file.
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "[engine]\nspec = 8\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn agent_apply_rejects_a_stale_hash_without_touching_disk() {
+    let dir = std::env::temp_dir().join(format!("strata-agent-stale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("strata.toml");
+    let original = "[engine]\nspec = 8\n";
+    std::fs::write(&config, original).unwrap();
+    let app = strata_server::routes::router(agent_state(config.clone()));
+
+    let response = app
+        .clone()
+        .oneshot(agent_post(
+            "/api/agent/apply",
+            json!({"changes": [{"path": "engine.spec", "value": 6}], "expected_hash": "0000000000000000"}),
+            "127.0.0.1:8080",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["code"], "stale_config");
+    assert!(body["current_hash"].is_string());
+    // The engine was never restarted and the file is untouched.
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+
+    // The legacy `set` shape is still accepted.
+    let legacy = app
+        .oneshot(agent_post(
+            "/api/agent/preview",
+            json!({"set": {"engine.spec": 6}}),
+            "127.0.0.1:8080",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(legacy.status(), StatusCode::OK);
+    assert_eq!(body_json(legacy).await["ok"], true);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn agent_write_endpoints_require_a_loopback_host() {
+    let dir = std::env::temp_dir().join(format!("strata-agent-host-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("strata.toml");
+    std::fs::write(&config, "[engine]\nspec = 8\n").unwrap();
+    let app = strata_server::routes::router(agent_state(config));
+    for uri in ["/api/agent/restart", "/api/agent/rollback"] {
+        let response = app
+            .clone()
+            .oneshot(agent_post(uri, json!({}), "evil.example"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
+        let body = body_json(response).await;
+        assert_eq!(body["code"], "forbidden");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn agent_validation_names_the_expectation() {
+    let dir = std::env::temp_dir().join(format!("strata-agent-badarg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("strata.toml");
+    std::fs::write(&config, "[engine]\nspec = 8\n").unwrap();
+    let app = strata_server::routes::router(agent_state(config));
+    let response = app
+        .oneshot(agent_post(
+            "/api/agent/preview",
+            json!({"changes": [{"path": "engine.spec", "value": 1}]}),
+            "127.0.0.1:8080",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(body["code"], "invalid_argument");
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("engine.spec") && error.contains("2..=16"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

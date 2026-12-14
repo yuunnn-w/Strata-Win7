@@ -121,7 +121,7 @@ strata-win7-<version>-x64/
 
 ```
 WebUI（开关、注入、Agent Loop、工具卡片）
-        │  tools[] + 系统提示词；tool_calls → 执行 → 结果回填（≤8 轮）
+        │  tools[] + 系统提示词；tool_calls → 执行 → 结果回填（≤100 轮）
         ▼
 strata-server.exe  agent.rs
         │  schema 白名单 → TOML 行级补丁（保留注释）→ 备份 → EngineConfig/Live 替换

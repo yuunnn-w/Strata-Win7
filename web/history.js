@@ -28,7 +28,9 @@
   // (#5998 review) only a preview this page makes is kept: a JPEG data URL of at most THUMB_MAX_CHARS, so a stored chat stays small
   const THUMB_SIDE = 480, THUMB_QUALITY = 0.72, THUMB_MAX_CHARS = 200000, THUMB_WAIT_MS = 5000;
   const validThumb = (t) => typeof t === "string" && t.length <= THUMB_MAX_CHARS && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(t);
-  const cleanMessages = (list) => list.map((m) => ({...m, images: (m.images || []).map((i) => (validThumb(i.thumb) ? {name: i.name, thumb: i.thumb} : {name: i.name})),
+  // 0.2.3 could store the same assistant turn several times (one copy per tool round); drop exact repeats.
+  const dedupeMessages = (list) => list.filter((m, i, a) => !(i > 0 && m && a[i - 1] && m.role === "assistant" && a[i - 1].role === "assistant" && (a[i - 1] === m || JSON.stringify(a[i - 1]) === JSON.stringify(m))));
+  const cleanMessages = (list) => dedupeMessages(list).map((m) => ({...m, images: (m.images || []).map((i) => (validThumb(i.thumb) ? {name: i.name, thumb: i.thumb} : {name: i.name})),
                                                     files: (m.files || []).map((f) => ({name: f.name}))}));
   // The preview of a picture (long side THUMB_SIDE px, JPEG): null when the browser cannot decode or draw it, when the canvas has no
   // 2D context, when export throws or is blocked, when the result is too big, or after THUMB_WAIT_MS. It never rejects, and nothing

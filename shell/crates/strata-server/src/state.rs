@@ -77,10 +77,13 @@ impl Live {
     }
 }
 
-/// Shared state of the tuning tools: one operation at a time, the restart flag the page polls,
-/// and the last apply/restart report for display.
+/// Shared state of the tuning tools: one write operation at a time (readers may run together),
+/// the restart flag the page polls, and the last apply/restart report for display.
 pub struct AgentShared {
-    pub op: Mutex<()>,
+    /// `apply`/`restart`/`rollback`/`benchmark` take the write guard, `preview` a read guard.
+    /// The guard is moved into the operation's own task, so a dropped HTTP request does not
+    /// interrupt (or release) the work.
+    pub op: Arc<tokio::sync::RwLock<()>>,
     pub restarting: std::sync::atomic::AtomicBool,
     pub last_report: std::sync::Mutex<Option<serde_json::Value>>,
 }
@@ -88,7 +91,7 @@ pub struct AgentShared {
 impl Default for AgentShared {
     fn default() -> Self {
         Self {
-            op: Mutex::new(()),
+            op: Arc::new(tokio::sync::RwLock::new(())),
             restarting: std::sync::atomic::AtomicBool::new(false),
             last_report: std::sync::Mutex::new(None),
         }
@@ -143,8 +146,32 @@ impl AppState {
         self.agent.restarting.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub fn set_restarting(&self, on: bool) {
+        self.agent.restarting.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn last_agent_report(&self) -> Option<serde_json::Value> {
         self.agent.last_report.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set_agent_report(&self, report: serde_json::Value) {
+        *self.agent.last_report.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+    }
+
+    /// Publish the progress of a write operation (`phase`, plus its `changes`/`diff`) for the
+    /// page's polling of `/api/agent/last_report`; the engine is starting or stopping meanwhile.
+    /// The report has no `ok` until the operation ends, so a poller cannot take a phase for a result.
+    pub fn set_agent_phase(&self, phase: &str, extra: serde_json::Value) {
+        let mut report = serde_json::Map::new();
+        report.insert("phase".into(), serde_json::Value::String(phase.to_string()));
+        report.insert("restarting".into(), serde_json::Value::Bool(true));
+        if let serde_json::Value::Object(map) = extra {
+            for (k, v) in map {
+                report.insert(k, v);
+            }
+        }
+        self.set_agent_report(serde_json::Value::Object(report));
+        self.set_restarting(true);
     }
 }
 

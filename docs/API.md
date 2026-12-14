@@ -194,29 +194,43 @@ enabled = true        # false 时全部 /api/agent/* 返回 404
 # token = "…"        # 可选：设置后这些端点要求 `Authorization: Bearer <token>`；未设置时走通用 API key 鉴权
 ```
 
-所有端点都返回 JSON（`ok` 表示请求层面是否成功）。写操作共用一把全局互斥锁。
+所有端点都返回 JSON（`ok` 表示请求层面是否成功）。写操作共用一把写锁：同一时刻只允许一个
+`apply/restart/rollback/benchmark`，第二个立即返回 `{"ok":false,"code":"busy",…}`（HTTP 409）；
+`preview` 取读锁，会等正在进行的写操作结束。写操作在独立任务里执行，客户端断开（Stop、关标签页）
+不会取消它，报告仍可从 `/api/agent/last_report` 取回。
 
 | 端点 | 说明 |
 |---|---|
-| `GET /api/agent/status` | `restarting`、引擎状态/INFO、`live`（ctx/parallel/vision）、`config`（路径、last-good 是否存在、当前值）、`metrics`（同 `/metrics` 全文） |
-| `GET /api/agent/config` | 配置文件全文 `text`、路径、`values`（白名单项的当前值）、`last_good_exists` |
-| `GET /api/agent/schema` | 17 个可调项的 `path/kind/unit/default/zh/en/note/current` |
+| `GET /api/agent/status` | `restarting`、引擎状态/INFO、`live`（ctx/parallel/vision）、`config`（路径、`hash`、last-good 是否存在、当前值）、`metrics`（同 `/metrics` 全文） |
+| `GET /api/agent/config` | 配置文件全文 `text`、路径、`hash`（作为 apply 的 `expected_hash`）、`values`、`last_good_exists` |
+| `GET /api/agent/schema` | 17 个可调项的 `path/kind/unit/default/brief/zh/en/note/current`。`kind` 用 JSON Schema 关键字 `minimum`/`maximum`，`expert_cache`/`prefill` 另有 `anyOf`（整数或 `"auto"`）；`default` 按类型输出数字/布尔/字符串 |
 | `GET /api/agent/performance` | `requests`（最近请求）、`totals`、`live` |
-| `GET /api/agent/log?lines=N` | 引擎日志末尾 N 行（默认 120，≤500） |
-| `GET /api/agent/last_report` | 最近一次 apply/restart/rollback 的报告与 `restarting` |
-| `POST /api/agent/preview` | body `{"set": {...}}`：返回 `diff`、校验结果、`engine_argv`、`parallel/ctx`，**无副作用** |
-| `POST /api/agent/apply` | body `{"set": {...}, "base_hash"?}`：校验→备份→写文件→重启（READY + 1-token 冒烟）→失败自动恢复原配置重启。返回 `applied/rolled_back/fatal/error/engine_log/diff/backup/ms` |
-| `POST /api/agent/restart` | 不改配置直接重启，返回 `restarted/error` |
-| `POST /api/agent/rollback` | 恢复**最近一次修改前的配置**（`.agent-backups/` 中最新备份；无备份时用 `*.last-good`）并重启 |
-| `POST /api/agent/benchmark` | body `{"prompt"?, "max_tokens"?, "runs"?}`（默认 128 tokens、2 次）：真实 chat 路径测速，返回逐次 `usage` 与 `record`（decode_tok_s/prompt_ms/decode_ms/reused）及 `mean_decode_tok_s` |
+| `GET /api/agent/log?max_lines=N` | 只读日志尾部 256 KB，返回最后 N 行（默认 120，≤500）；旧参数 `lines` 仍接受 |
+| `GET /api/agent/last_report` | 最近一次写操作的报告与 `restarting`；运行中 `report.phase` 为 `stopping`/`starting`/`rolling_back` |
+| `POST /api/agent/preview` | body `{"changes":[{"path":"engine.spec","value":6}]}`（旧 `{"set":{"engine.spec":6}}` 兼容）：返回 `diff`、校验错误、`engine_argv`、`parallel/ctx` 与 `base_hash`，**无副作用** |
+| `POST /api/agent/apply` | body `{"changes":[…], "expected_hash"?: "…"}`：校验 → 按新配置重启 → 健康门（READY + 1-token 冒烟）→ **成功后才**备份并原子写文件、更新 last-good。失败时只把运行时恢复为原配置并重启，**磁盘从未改动**。返回 `applied/rolled_back/fatal/error/engine_log/diff/backup/hash/phase/ms` |
+| `POST /api/agent/restart` | 重读配置文件后重启（健康门上限 300 秒），返回 `restarted/error/engine_log` |
+| `POST /api/agent/rollback` | 恢复**最近一次成功 apply 之前**的配置（`.agent-backups/` 中最新备份；无备份时用 `*.last-good`）并重启；启动成功后才写文件 |
+| `POST /api/agent/benchmark` | body `{"prompt"?, "max_output_tokens"?, "runs"?}`（默认 128 tokens、2 次）：真实 chat 路径测速。先跑一次 16 token 预热（`warmup`，不计入均值），逐次返回 `usage` 与 `record`（decode_tok_s/prompt_ms/decode_ms/reused），均值为 `mean_decode_tok_s`；某次失败时保留已完成的 `runs` 并返回 `failed_run` |
+
+写端点（`apply` / `restart` / `rollback`）要求请求的 `Host` 是 `127.0.0.1`、`localhost` 或 `[::1]`，
+或在 `[server] allowed_hosts` 里，否则 403（防止 DNS rebinding 直接 POST `apply`）。
+
+错误码（JSON 的 `code`）：`invalid_argument`（参数或校验失败，HTTP 400）、`stale_config`
+（`expected_hash` 与当前文件不符，HTTP 200 的报告里带 `current_hash`）、`busy`（另一个写操作在跑，409）、
+`forbidden`（Host 不在允许范围，403）、`no_config` / `no_backup` / `invalid_config`、
+`fatal`（操作中断未留下报告，500）。
 
 可调白名单（其余一律拒绝）：`engine.{spec,draft_conf,draft,parallel,kv,kv_resident,max_context,expert_cache,prefill,ple_io,vram_reserve_mib,conversation_cache_mib,prompt_cache,vision}` 与 `vision.{enabled,gpu,threads}`。
 `kv` 仅允许 `int8|fp16`，`parallel` 1–4，`spec` 2–16，`max_context` 4096–1048576（>256K 未实测）。
 
-备份与恢复：写文件前在 `profiles/.agent-backups/` 留时间戳副本；`*.last-good` 只在**启动成功后**更新。
+备份与恢复：apply 成功后在配置目录的 `.agent-backups/` 留时间戳（毫秒）副本，只保留最近 20 个；
+配置文件与 `*.last-good` 都用 temp+rename 原子写入，`last-good` 只在**启动成功后**更新。
 重启期间 `/health` 的 `engine.state = "restarting"`，请求经 spawn 锁排队，网页不掉线。
 回退也失败时 `fatal: true`，引擎进入失败态，但服务与页面不死、磁盘为原配置；
 显式 `/load` 或 `/api/agent/restart` 可清除熔断闩锁恢复。
+`stop_engine` 有 60 秒上限：长生成占住引擎时返回超时错误而不是无限等待。
 
-测试钩子（仅开发用）：apply 额外接受 `simulate_failure` 与 `simulate_rollback_failure`，
-分别跳过真实启动并让健康门/回退启动失败，用于验证回退与 fatal 分支。
+测试钩子（仅开发用）：设置环境变量 `STRATA_AGENT_TEST_HOOKS=1` 后，apply 才接受
+`simulate_failure` 与 `simulate_rollback_failure`，分别跳过真实启动并让健康门/回退启动失败，
+用于验证回退与 fatal 分支；变量未设置时这两个字段被忽略。
