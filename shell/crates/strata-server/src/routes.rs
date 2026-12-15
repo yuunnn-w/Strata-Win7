@@ -262,7 +262,7 @@ async fn props(State(state): State<Arc<AppState>>) -> Json<PropsResponse> {
         strata_version: crate::UPSTREAM_VERSION,
         engine_version: state.engine.version(),
         cuda: "11.4",
-        arch: "sm_86",
+        arch: "sm_75/sm_80/sm_86",
         thinking: true,
         vision: state.live().vision_enabled && state.live().mmproj.is_some(),
         config: state.settings.config_path.as_ref().map(|p| p.display().to_string()),

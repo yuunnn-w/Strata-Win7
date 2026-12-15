@@ -411,6 +411,105 @@ for line in sys.stdin:
 }
 
 #[tokio::test]
+async fn q4lite_picture_waits_for_batch_slots_and_uses_gen() {
+    if tokenizer_path().is_none() {
+        eprintln!("SKIP: set STRATA_QWEN4_TOKENIZER");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("strata-http-picture-batch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("protocol.txt");
+    let script = dir.join("mock_batch.py");
+    std::fs::write(&script, format!(r#"import queue, sys, threading, time
+lines = queue.Queue()
+log = open(r"{log}", "a", buffering=1)
+def reader():
+    for line in sys.stdin:
+        lines.put(line.strip())
+    lines.put(None)
+threading.Thread(target=reader, daemon=True).start()
+def record(line):
+    log.write(line + "\n")
+print("INFO version=mock-batch", flush=True)
+print("READY 32768 stop", flush=True)
+active = {{}}
+while True:
+    try:
+        line = lines.get(block=not active, timeout=0.2)
+    except queue.Empty:
+        line = ""
+        if active:
+            time.sleep(0.2)
+    if line is None or line == "QUIT":
+        break
+    if line.startswith("BGEN "):
+        record(line)
+        slot = int(line.split()[1])
+        print("PP 3 3 1 3000", flush=True)
+        print("DONE 1 3 1.0 1.0 admit 0 0 0", flush=True)
+        print(f"BADM {{slot}} 1", flush=True)
+        active[slot] = 0
+    elif line.startswith("GEN "):
+        record(line)
+        print("PP 3 3 1 3000", flush=True)
+        print("T 9419", flush=True)
+        print("T 494", flush=True)
+        print("DONE 2 3 1.0 2.0 stop 0 0 0", flush=True)
+    elif line == "STOP":
+        print("DONE 0 0 0 0 cancel", flush=True)
+    for slot in list(active):
+        print(f"BT {{slot}} 9419", flush=True)
+        active[slot] += 1
+        if active[slot] == 4:
+            print(f"BDONE {{slot}} 4 stop 4.0", flush=True)
+            record(f"BDONE {{slot}}")
+            del active[slot]
+"#, log = log.display())).unwrap();
+    let tokenizer = Tokenizer::from_gguf(tokenizer_path().unwrap()).unwrap();
+    let mut cfg = strata_engine::EngineConfig::new("python");
+    cfg.args = vec![script.to_string_lossy().to_string()];
+    cfg.serve_flag = false;
+    cfg.startup_timeout = Duration::from_secs(20);
+    let supervisor = EngineSupervisor::new(cfg, 2);
+    let mut settings = settings();
+    settings.engine_kind = strata_server::engine::EngineKind::Q4Lite;
+    settings.parallel = 2;
+    let state = Arc::new(AppState::new(settings, Some(Arc::new(tokenizer)), supervisor));
+    let app = strata_server::routes::router(state);
+    let text = json!({"messages": [{"role": "user", "content": "text"}], "max_tokens": 8, "reasoning_effort": "off"});
+    let request = |body: Value| Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string())).unwrap();
+    let first = tokio::spawn(app.clone().oneshot(request(text.clone())));
+    for _ in 0..100 {
+        if std::fs::read_to_string(&log).is_ok_and(|s| s.contains("BGEN ")) { break; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let picture = json!({"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+        {"type": "text", "text": "describe"}
+    ]}], "max_tokens": 8, "reasoning_effort": "off"});
+    let pictured = tokio::spawn(app.clone().oneshot(request(picture)));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(!std::fs::read_to_string(&log).unwrap().lines().any(|line| line.starts_with("GEN ")), "picture overtook an active slot");
+    assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+    let pictured_response = pictured.await.unwrap().unwrap();
+    let pictured_status = pictured_response.status();
+    let pictured_body = body_json(pictured_response).await;
+    assert_eq!(pictured_status, StatusCode::OK, "{pictured_body}");
+    assert_eq!(app.oneshot(request(text)).await.unwrap().status(), StatusCode::OK);
+    let lines = std::fs::read_to_string(&log).unwrap();
+    assert!(lines.lines().any(|line| line.starts_with("GEN ") && line.contains("image=")), "{lines}");
+    assert!(!lines.lines().any(|line| line.starts_with("BGEN ") && line.contains("image=")), "{lines}");
+    let picture_at = lines.lines().position(|line| line.starts_with("GEN ")).unwrap();
+    let finished_at = lines.lines().position(|line| line.starts_with("BDONE ")).unwrap();
+    assert!(finished_at < picture_at, "{lines}");
+    assert!(lines.lines().skip(picture_at).any(|line| line.starts_with("BGEN ")), "batch did not resume after the picture: {lines}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn engine_death_answers_and_health_stays_responsive() {
     if tokenizer_path().is_none() {
         eprintln!("SKIP: set STRATA_QWEN4_TOKENIZER");

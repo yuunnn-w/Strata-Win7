@@ -203,7 +203,7 @@ Rust 侧在 `strata-model.json` 的 `vision` 段配置；`strata-server` 启动/
 --no-fused-gr --gr-fp32-activations --gr-native-mmvf
 ```
 
-> 完整列表以 `strata-engine.exe --help` 为准；下面的分类覆盖上游 v0.2.30（engine 0.1.79）help 里的 176 个长选项。
+> 完整列表以 `strata-engine.exe --help` 为准；下面的分类覆盖上游 v0.2.31（engine 0.1.80）help 里的 176 个长选项。
 
 ## 4. 参数可达性与核对
 

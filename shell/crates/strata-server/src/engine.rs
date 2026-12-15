@@ -141,7 +141,22 @@ impl EngineSupervisor {
 
     /// Take the engine for one request, starting it when needed.  The guard serializes requests.
     pub async fn acquire(self: &Arc<Self>) -> Result<OwnedMutexGuard<Inner>, EngineError> {
-        if self.parallel() > 1 {
+        self.acquire_serial(false).await
+    }
+
+    /// Run one GEN while the configured engine otherwise uses batch slots. The caller holds the
+    /// picture gate's write lock, so every batch request has finished before the hub is stopped.
+    pub async fn acquire_solo(self: &Arc<Self>) -> Result<OwnedMutexGuard<Inner>, EngineError> {
+        let mut inner = self.inner.lock().await;
+        if let Some(hub) = inner.batch.take() {
+            hub.shutdown().await;
+        }
+        drop(inner);
+        self.acquire_serial(true).await
+    }
+
+    async fn acquire_serial(self: &Arc<Self>, solo: bool) -> Result<OwnedMutexGuard<Inner>, EngineError> {
+        if !solo && self.parallel() > 1 {
             return Err(EngineError::Engine("this engine runs batch slots; use the batch path".into()));
         }
         let guard = Arc::clone(&self.inner).lock_owned().await;

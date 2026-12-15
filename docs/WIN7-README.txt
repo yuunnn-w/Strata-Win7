@@ -1,4 +1,4 @@
-Strata-Win7 — Windows 7 / CUDA 11.4 / sm_86
+Strata-Win7 — Windows 7 / CUDA 11.4 / sm_75 + sm_80 + sm_86
 ==========================================
 
 Runs the Strata Qwen4-35B-A3B engine on Windows 7 SP1 x64 with the NVIDIA
@@ -9,7 +9,9 @@ see MODEL.txt for source and licence.
 Requirements
 ------------
 - Windows 7 SP1 x64
-- NVIDIA RTX 3060 12 GB or RTX A4000 16 GB (sm_86), driver 474.11
+- NVIDIA sm_75 / sm_80 / sm_86 GPU, driver 474.11; the RTX 3060 12 GB and
+  RTX A4000 16 GB (sm_86) are the reference cards. Other architectures are
+  compiled in but have not been tested on physical GPUs.
 - The CUDA 11.4 runtime DLLs shipped in this folder
 - About 38 GiB of model files and 32 GB or more of system RAM (the PLE table
   is read from disk and does not stay in RAM)

@@ -55,7 +55,7 @@ cmake -S $src -B $build -G Ninja `
   -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_CUDA_COMPILER="$env:CUDA_PATH\bin\nvcc.exe" `
   -DCUDAToolkit_ROOT="$env:CUDA_PATH" `
-  -DCMAKE_CUDA_ARCHITECTURES=86 `
+  "-DCMAKE_CUDA_ARCHITECTURES=75-real;80-real;86-real;86-virtual" `
   -DCMAKE_CUDA_STANDARD=17 `
   -DCMAKE_CUDA_FLAGS="--pre-include=$compat" `
   -DSTRATA_GEOMETRY=q4_lite `
@@ -70,7 +70,7 @@ cmake -S $src -B $build -G Ninja `
 关键参数：
 
 - `CMAKE_CUDA_STANDARD=17`：nvcc 11.4 不支持 C++20。
-- `CMAKE_CUDA_ARCHITECTURES=86`：RTX 3060 / A4000 都是 sm_86。
+- `CMAKE_CUDA_ARCHITECTURES=75-real;80-real;86-real;86-virtual`：一个 fatbin 包含 Turing、Ampere 的原生 cubin 和 sm_86 PTX。上游正式支持下限是 sm_75；sm_60/70 等实验路径不进入稳定交付。PowerShell 中分号列表必须加引号。
 - `STRATA_GEOMETRY=q4_lite`：Qwen4-35B-A3B 的模型形状；默认的 `flash_next` 是 Qwen3.8-Flash-Next，不能用于 Qwen4。
 - `--pre-include=.../cuda11_compat.hpp`：给所有 CUDA 翻译单元提供 CUDA 12 launch API 的回退类型。
 - `STRATA_PORTABLE=ON`：`/MT` 静态 CRT，避免 UCRT DLL。
@@ -86,7 +86,7 @@ cmake --build $build --target strata-device -j 8
 产物：
 
 ```text
-build/engine/strata.exe          # q4_lite 约 98.6 MB
+build/engine/strata.exe          # q4_lite，多架构 fatbin
 build/engine/strata-device.exe
 ```
 

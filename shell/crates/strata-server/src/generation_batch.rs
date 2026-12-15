@@ -1,4 +1,4 @@
-//! Batch generation: one `--parallel N` engine process, one `BGEN` per request.
+//! Batch generation: one `--parallel N` engine process, one `BGEN` per text request.
 //!
 //! Prompt admissions are serialized by `BatchHub::admit`; active slots decode concurrently.  Each
 //! request owns a slot guard until its `BDONE`, so a slot is never reused while the engine still
@@ -43,7 +43,11 @@ pub(crate) fn spawn_batch_generation(
             }
         };
         let queue_timeout = Duration::from_secs(state.settings.queue_timeout_s.max(1));
-        let hub = match tokio::time::timeout(queue_timeout, state.engine.acquire_batch()).await {
+        let (_picture_guard, hub) = match tokio::time::timeout(queue_timeout, async {
+            let picture_guard = state.picture_gate.clone().read_owned().await;
+            let hub = state.engine.acquire_batch().await?;
+            Ok::<_, strata_engine::EngineError>((picture_guard, hub))
+        }).await {
             Err(_) => {
                 let _ = tx
                     .send(OutEvent::Error {
@@ -68,7 +72,7 @@ pub(crate) fn spawn_batch_generation(
                 state.metrics.requests_failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return;
             }
-            Ok(Ok(h)) => h,
+            Ok(Ok(queued)) => queued,
         };
         let slot_guard = match tokio::time::timeout(queue_timeout, hub.acquire_slot()).await {
             Err(_) => {
@@ -302,7 +306,7 @@ pub(crate) fn spawn_batch_generation(
                 }
             }
 
-            if let Some(info) = done.take() {
+            if let Some(info) = &done {
                 let tail = tokenizer.decode_incremental(&[], &mut pending_utf8, true);
                 if !tail.is_empty() {
                     for item in splitter.push(&tail) {
@@ -402,7 +406,7 @@ pub(crate) fn spawn_batch_generation(
             }
         }
 
-        if disconnected || (done.is_none() && admitted) {
+        if done.is_none() && (disconnected || admitted) {
             let _ = hub.stop_slot(slot).await;
             let drain = async {
                 while let Some(ev) = events.recv().await {

@@ -185,7 +185,7 @@ fn main() {
 ## 8. 已知限制
 
 - 仅 x64。
-- 目标 sm_86：RTX 3060 12GB（开发验证）与 RTX A4000 16GB（最终目标）；其他 sm_86 卡理论可用，未验证。A4000 需确认 474.11 INF 包含该卡。
+- 多架构 fatbin：sm_75 / sm_80 / sm_86 原生 cubin + sm_86 PTX。RTX 3060 12GB（开发验证）与 RTX A4000 16GB（最终目标）使用 sm_86；其他架构已编译但未做实机验证。A4000 需确认 474.11 INF 包含该卡。
 - 12GB 显存需要量化模型；具体 pack 选择见 `docs/ARCHITECTURE.md` 与模型文档。
 - DFlash2 已编译，但运行时需要 pack 和额外显存；默认 MTP。
 - 视觉、Inkling/Hy4/q4lite、多 GPU 不在第一阶段。

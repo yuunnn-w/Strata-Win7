@@ -1,4 +1,4 @@
-# Build the patched Strata engine for Win7 / CUDA 11.4 / sm_86.
+# Build the patched Strata engine for Win7 / CUDA 11.4 / sm_75 + sm_80 + sm_86.
 #
 # Usage:
 #   .\tools\build-engine.ps1 -Configuration Release
@@ -9,7 +9,7 @@ param(
     [string]$Configuration = "Release",
     [string]$UpstreamDir = "vendor\strata",
     [string]$BuildDir = "build\engine",
-    [string]$Arch = "86",
+    [string]$Arch = "75-real;80-real;86-real;86-virtual",
     [string]$Geometry = "q4_lite",
     [switch]$SkipPatch,
     [string]$Proxy = $env:HTTPS_PROXY
@@ -141,4 +141,21 @@ if ($LASTEXITCODE -ne 0) { throw "Engine build failed" }
 & "C:\Program Files\CMake\bin\cmake.exe" --build $BuildDir --target strata-device -j 8
 if ($LASTEXITCODE -ne 0) { throw "strata-device build failed" }
 
+# Check the fatbin, not just the CMake cache: every requested native architecture must have a
+# cubin, and every virtual (or plain numeric) architecture must have PTX in the delivered exe.
+$elf = (& "$cuda\bin\cuobjdump.exe" --list-elf "$BuildDir\strata.exe" | Out-String)
+$ptx = (& "$cuda\bin\cuobjdump.exe" --list-ptx "$BuildDir\strata.exe" | Out-String)
+if ($LASTEXITCODE -ne 0) { throw "cuobjdump could not inspect $BuildDir\strata.exe" }
+foreach ($item in ($Arch -split ';')) {
+    if ($item -notmatch '^(\d+)(-real|-virtual)?$') { continue }
+    $sm = "sm_$($matches[1])"
+    $kind = $matches[2]
+    if ($kind -ne '-virtual' -and $elf -notmatch [regex]::Escape($sm)) {
+        throw "Missing $sm cubin in $BuildDir\strata.exe"
+    }
+    if ($kind -ne '-real' -and $ptx -notmatch [regex]::Escape($sm)) {
+        throw "Missing $sm PTX in $BuildDir\strata.exe"
+    }
+}
+Write-Host "CUDA fatbin verified: $Arch"
 Write-Host "OK: $BuildDir\strata.exe"

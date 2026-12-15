@@ -54,7 +54,7 @@ pub fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Start one generation: the batch path when `parallel > 1`, the serial path otherwise.
+/// Start one generation: text uses the batch path when `parallel > 1`; Qwen4 pictures always use GEN.
 pub fn spawn_generation(
     state: Arc<AppState>,
     ids: Vec<u32>,
@@ -63,10 +63,11 @@ pub fn spawn_generation(
     endpoint: &'static str,
     stream: bool,
 ) -> mpsc::Receiver<OutEvent> {
-    if state.engine.parallel() > 1 {
+    let picture_solo = state.engine.parallel() > 1 && !settings.image_paths.is_empty();
+    if state.engine.parallel() > 1 && !picture_solo {
         crate::generation_batch::spawn_batch_generation(state, ids, settings, request_id, endpoint, stream)
     } else {
-        spawn_single_generation(state, ids, settings, request_id, endpoint, stream)
+        spawn_single_generation(state, ids, settings, request_id, endpoint, stream, picture_solo)
     }
 }
 
@@ -78,15 +79,39 @@ fn spawn_single_generation(
     request_id: String,
     endpoint: &'static str,
     stream: bool,
+    picture_solo: bool,
 ) -> mpsc::Receiver<OutEvent> {
     let (tx, rx) = mpsc::channel::<OutEvent>(64);
     let tokenizer = state.tokenizer.clone();
     tokio::spawn(async move {
+        let queue_timeout = Duration::from_secs(state.settings.queue_timeout_s.max(1));
+        // The fair write lock drains running batch requests and stops later ones from overtaking
+        // the picture. It stays held until the GEN connection is released below.
+        let _picture_guard = if picture_solo {
+            match tokio::time::timeout(queue_timeout, state.picture_gate.clone().write_owned()).await {
+                Ok(guard) => Some(guard),
+                Err(_) => {
+                    let _ = tx.send(OutEvent::Error {
+                        status: StatusCode::SERVICE_UNAVAILABLE,
+                        kind: "queue_timeout",
+                        message: "the picture request waited too long for batch requests; retry later".into(),
+                        code: Some("queue_timeout"),
+                    }).await;
+                    state.metrics.rejected.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         // A request may wait for the engine behind a long generation; the queue timeout bounds it.
-        let acquire = tokio::time::timeout(
-            Duration::from_secs(state.settings.queue_timeout_s.max(1)),
-            state.engine.acquire(),
-        )
+        let acquire = tokio::time::timeout(queue_timeout, async {
+            if picture_solo {
+                state.engine.acquire_solo().await
+            } else {
+                state.engine.acquire().await
+            }
+        })
         .await;
         let mut guard = match acquire {
             Err(_) => {

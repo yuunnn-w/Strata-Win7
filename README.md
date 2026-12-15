@@ -2,14 +2,14 @@
 
 在 **Windows 7 SP1 x64** 上运行 [Strata](https://github.com/Niko1221/Strata) 的 Qwen4-35B-A3B 推理引擎，并附带一个 Rust 实现的 OpenAI 兼容服务器、对话页和监控页。
 
-面向的硬件是最后一代支持 Windows 7 的 NVIDIA 驱动（474.11）所覆盖的 **sm_86** 显卡：RTX 3060 12 GB（开发验证）与 RTX A4000 16 GB（目标）。CUDA 11.4.2 是硬约束。
+交付引擎是 **sm_75 / sm_80 / sm_86** 多架构 fatbin，参考硬件为 RTX 3060 12 GB（开发验证）与 RTX A4000 16 GB（目标）。使用 474.11 驱动与 CUDA 11.4.2；sm_75 / sm_80 已编译但尚未实机验证。
 
 > 许可证：**GPL-3.0-only**。上游 Strata 为 MIT；VC-LTL5、YY-Thunks、网页组件等第三方许可见 [`NOTICE`](NOTICE)。
 
 ## 特性
 
 - **OpenAI 兼容 API**：`/v1/chat/completions`（流式/非流式、工具调用、思考内容、停止词、usage）、`/v1/completions`、`/v1/models`。
-- **多槽并行**：`parallel = N` 时用引擎的 `--batch N` 与 `BGEN/BT/BDONE`，提示词逐个准入、解码并行；`parallel = 1` 保持单请求路径。
+- **多槽并行**：`parallel = N` 时用引擎的 `--batch N` 与 `BGEN/BT/BDONE`，提示词逐个准入、解码并行；Qwen4 图片请求等待批槽空闲后独占执行；`parallel = 1` 保持单请求路径。
 - **长上下文 Agent**：256K 上下文、`kv=int8`、`kv_resident=32768`（KV 在 RAM/VRAM 流式）、PLE 始终从 SSD 读（`ple_io="direct"`）。
 - **四档显存配置**：6 / 8 / 12 / 16 GB 的 `profiles/strata-*.toml`，12 GB 与 16 GB 默认带 DFlash2 草稿。
 - **视觉输入**：`image_url` 的 data URL 或本地路径，由 `strata-vision` 编码后交给引擎；也支持 q4-lite 引擎自带的 `image=` 路径。
@@ -23,7 +23,7 @@
 | 组件 | 版本 |
 |---|---|
 | 系统 | Windows 7 SP1 x64（开发机 Windows 10/11 亦可） |
-| 显卡 | RTX 3060 12 GB / RTX A4000 16 GB，sm_86 |
+| 显卡 | sm_75 / sm_80 / sm_86；参考 RTX 3060 12 GB / RTX A4000 16 GB |
 | 驱动 | 474.11（Win7 最后的 R470 分支） |
 | 运行库 | 随包提供 CUDA 11.4 的 `cudart64_110.dll`、`cublas64_11.dll`、`cublasLt64_11.dll` |
 | 构建 | VS2019 16.11（MSVC 14.29）、CUDA 11.4.2、CMake、Ninja、Rust（nightly 用于 Win7 目标） |

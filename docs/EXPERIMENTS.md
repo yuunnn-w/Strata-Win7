@@ -15,11 +15,11 @@
 | MSVC | VS2019 Build Tools 16.11 / 14.29.30133 |
 | CMake / Ninja | 4.4.5 / 独立副本 |
 | Rust | stable + `nightly-2026-11-28`（`-Z build-std`，Win7 目标） |
-| 上游 | Strata v0.2.30，commit `68d642db5`，engine 0.1.79（此前为 v0.2.29 / 0.1.77） |
+| 上游 | Strata v0.2.31，commit `53f58154d`，engine 0.1.80（此前为 v0.2.30 / 0.1.79） |
 
 ## 构建
 
-- **引擎**：`-DSTRATA_GEOMETRY=q4_lite`、C++17、`sm_86`、CUDA 11.4，`strata.exe` 链接成功。
+- **引擎**：`-DSTRATA_GEOMETRY=q4_lite`、C++17、CUDA 11.4；多架构 fatbin 包含 `sm_75/sm_80/sm_86` cubin 与 `sm_86` PTX，`strata.exe` 链接成功。
 - **视觉**：`strata-vision.exe` 以 `/MT` + VC-LTL5 + YY-Thunks 链接成功。
 - **Rust 外壳**：`x86_64-win7-windows-msvc` + `-Z build-std=std,panic_abort`，链接 VC-LTL5 + YY-Thunks，零警告。
 - **q4-lite 工具链**（`.strata` 引擎，未交付）：`strata-q4-lite.exe` 在 CUDA 11.4 / MSVC 19.29 下编译、链接、启动成功。
@@ -43,11 +43,13 @@ Win7 真机上的运行验证仍未做（见文末）。
 ```powershell
 cd shell
 $env:STRATA_QWEN4_TOKENIZER = "…/.research/fixtures/qwen4-tokenizer/qwen4-tokenizer.gguf"
-cargo test --workspace --locked      # 6 协议 / 2 chat / 13 协议解析 / 13 server / 7 HTTP e2e / 10 tokenizer / 3 golden，全部通过
+cargo test --workspace --locked      # 6 chat / 2 golden / 13 engine / 30 server / 12 HTTP e2e / 10 tokenizer / 3 golden，全部通过
 ```
 
 - Tokenizer：上游 `qwen4/golden.json` 的 15 组模板字符串逐字节一致，分段编码的 token id 全部一致。
 - HTTP：非流式、SSE 帧序、思考/正文分离、工具调用、图片 → SVE1 → `GENI`、health/models、鉴权与 400 语义。
+- 并行图片：真实行协议 mock 验证文本 `BGEN` 活跃时图片等待、图片只走 `GEN`、完成后文本恢复批处理；
+  正常 `BDONE` 后不再多发 `BSTOP` 或占用槽位等待。
 - 页面规则：`node tools/mdcheck.mjs` —— 21 个用例（标题层级、嵌套/任务列表、表格对齐、图片、
   自动链接、转义、HTML 转义、代码着色、流式半截代码块）。
 - 页面冒烟：`node tools/web_smoke.js` —— 对话页默认中文与 `?lang=en`、`/monitor.html` 渲染、
@@ -115,6 +117,17 @@ cargo test --workspace --locked      # 6 协议 / 2 chat / 13 协议解析 / 13 
 结论：没有统计显著的赢家。Unsloth 的 mean KL 略低、空间效率更好；GSQ 的 top-1 略高。
 **交付选择 GSQ-RCO IQ3_S + PLE-Q8_0**：top-1 最高（关键 token 误差更低），mean KL 的差异不显著。
 对应文件：`trunk40.gguf` 16.13 GB + `pack-trunk40/` 1.88 GB + `ple-Q8_0.gguf` 21.76 GB。
+
+## 上游 v0.2.31 与多架构交付验证（RTX 3060 12 GB）
+
+- fatbin 目标 `75-real;80-real;86-real;86-virtual`：`cuobjdump` 实测 177 个 cubin 条目只含
+  sm_75 / sm_80 / sm_86，59 个 PTX 条目只含 sm_86；`strata.exe` 约 183 MiB。
+- 12 GB 档启动成功，256K、DFlash2 spec=8，专家缓存 4,813 / 10,240，空闲显存约 1,155 MiB。
+  文本请求准确返回 `MULTI_ARCH_OK`；双色测试图准确回答 red and blue。
+- 64-token 固定 prompt 短基准（另有 16-token 预热）：两次 71.7 / 113.3 tok/s，均值 92.5 tok/s；
+  预热 59.0 tok/s。短输出波动大，不与长输出历史数字直接比较。
+- engine/device/server 的 Win7 导入审计均 0 findings；交付目录 SHA256SUMS 98 项全部通过。
+  sm_75 / sm_80 只有编译与 fatbin 内容验证，没有对应实机。
 
 ## 上游 v0.2.30 升级验证（RTX 3060 12 GB，同一 GSQ 权重）
 
@@ -235,7 +248,7 @@ cd 交付包 ; sha256sum -c SHA256SUMS        # 95 个文件全部 OK
 ```
 
 清单覆盖程序、CUDA 运行库、网页、四档 profile、权重与会话目录说明；不包含运行期生成的
-`logs/` 与 `sessions/` 缓存内容。`/props` 报 `server_version` 与 `VERSION` 一致、`cuda=11.4`、`arch=sm_86`、
+`logs/` 与 `sessions/` 缓存内容。`/props` 报 `server_version` 与 `VERSION` 一致、`cuda=11.4`、`arch=sm_75/sm_80/sm_86`、
 `context=262144`。
 
 ## 未验证

@@ -118,6 +118,8 @@ pub struct AppState {
     pub started: Instant,
     /// One generation at a time (0.1.0 is serial; `--parallel` is only passed to the engine).
     pub generation: Mutex<()>,
+    /// Text batch requests share the read side; a Qwen4 picture takes the write side and GEN.
+    pub picture_gate: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl AppState {
@@ -206,6 +208,7 @@ impl AppState {
             queue: Arc::new(Semaphore::new(max_queue)),
             started: Instant::now(),
             generation: Mutex::new(()),
+            picture_gate: Arc::new(tokio::sync::RwLock::new(())),
         }
     }
 

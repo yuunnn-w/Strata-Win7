@@ -45,7 +45,8 @@ messages + 参数
 - **数据段不识别特殊 token**。用户在消息里输入 `<|im_end|>` 只会得到普通文本；这是 Qwen4 参考编码器的语义，由 golden 测试锁定。
 - **`GEN` 的 token id 用逗号分隔**，`DONE` 是位置参数（不是 `key=value`）。
 - **停止词由服务器匹配**：引擎没有 stop 参数；匹配到后发送 `STOP` 并排空到 `DONE`。
-- **多槽并行**：`parallel = 1` 走 `GEN/T/DONE`；`parallel > 1` 走引擎 `--batch N` 的 `BGEN/BT/BDONE`。提示词逐个准入，槽内解码并行，`BSTOP` 按槽停止。
+- **多槽并行**：`parallel = 1` 走 `GEN/T/DONE`；`parallel > 1` 走引擎 `--batch N` 的 `BGEN/BT/BDONE`。提示词逐个准入，槽内解码并行，`BSTOP` 按槽停止。正常 `BDONE` 后立即释放槽位。
+- **图片独占**：Qwen4 的 `image=` 请求不能进入 `BGEN`。并行模式下，文本请求持 `picture_gate` 读锁，图片请求持写锁并切换到单请求 `GEN`；读写锁保证图片等待已有文本完成且不被后续文本越过，完成后恢复批处理。
 
 ## 3. Rust workspace
 
@@ -89,6 +90,7 @@ shell/crates/
 ## 7. Windows 7 与 CUDA 11.4
 
 - **补丁系列**（`patches/series`）让上游在 CUDA 11.4 / C++17 / MSVC 14.29 下编译，并替换 Win10 才有的 CPU Sets API。
+- **多架构 fatbin**：默认包含 sm_75 / sm_80 / sm_86 原生 cubin 与 sm_86 PTX；构建结束用 `cuobjdump` 验证实际内容。sm_52–70 的上游实验路径不进入稳定包。
 - **VC-LTL5 + YY-Thunks**：引擎与视觉静态链接 CRT（`/MT`），服务器用 `-Z build-std` 构建，最终导入仅系统 DLL。
 - **q4-lite**：`.strata` 引擎同样在 CUDA 11.4 下编译（`patches/0006`），Rust 侧用 `[engine] kind = "q4lite"` 选择。
 - **审计**：`tools/win7_audit.py` 检查导入表；`YY.Depends.Analyzer` 以 6.1.7600 为目标复核。
@@ -108,7 +110,7 @@ strata-win7-<version>-x64/
 ├─ strata.toml                默认配置（16 GB），路径相对自身解析
 ├─ start.bat, start-*.bat     双击启动（按档位选一个）
 ├─ MODEL.txt                  权重来源、sha256、获取方式
-├─ LICENSE / NOTICE / VERSION / WIN7-README.txt / SHA256SUMS
+├─ LICENSE / NOTICE / VERSION / WIN7-README.txt / AGENT_GUIDE.md / SHA256SUMS
 └─ （运行期）logs/、sessions/  # 不在清单里，可删
 ```
 

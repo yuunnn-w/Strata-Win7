@@ -6,8 +6,8 @@
 
 Strata-Win7 是 **Windows 7 SP1 x64** 上的本地大模型推理发行版：
 
-- 推理内核来自上游开源项目 [Strata](https://github.com/Niko1221/Strata)（锁定 v0.2.30 / engine 0.1.79），
-  本项目通过补丁系列（`patches/`）让它能在 **CUDA 11.4 / 驱动 474.11 / sm_86** 上编译运行；
+- 推理内核来自上游开源项目 [Strata](https://github.com/Niko1221/Strata)（锁定 v0.2.31 / engine 0.1.80），
+  本项目通过补丁系列（`patches/`）让它能在 **CUDA 11.4 / 驱动 474.11 / sm_75 + sm_80 + sm_86** 上编译运行；
 - `strata-server.exe`（Rust）是外壳：OpenAI 兼容 API（`/v1/chat/completions`、`/v1/completions`、
   `/v1/models`）与网页界面（对话页 + 监控页），并托管引擎进程；
 - 模型：**Qwen4-35B-A3B**，交付权重为 **GSQ-RCO IQ3_S**（`trunk40.gguf` + `pack-trunk40/`）+
@@ -20,7 +20,7 @@ Strata-Win7 是 **Windows 7 SP1 x64** 上的本地大模型推理发行版：
 
 ```text
 strata-server.exe        外壳：HTTP + 网页 + 托管引擎/视觉进程
-strata-engine.exe        推理引擎（strata 0.1.79，GGUF 路线）
+strata-engine.exe        推理引擎（strata 0.1.80，GGUF 路线）
 strata-device.exe        设备辅助程序
 strata-vision.exe        图片编码器（CPU）
 cudart64_110.dll cublas64_11.dll cublasLt64_11.dll   CUDA 11.4 运行库
@@ -96,7 +96,7 @@ Web 页面地址：`http://127.0.0.1:8080/`（监控页 `/monitor.html`）。
 | `max_context` | 256K（16 GB 档 512K） | 上下文窗口（token）；KV 与验证缓冲随之增长 |
 | `kv` | `int8` | KV cache 精度：`int8`（近无损、省一半显存）或 `fp16`（精确、显存翻倍） |
 | `kv_resident` | 32768（6 GB 档 16384） | 每层驻留显存的 KV 位置数，其余放 pinned 内存；0 = 全部驻留显存 |
-| `parallel` | 1 | 并发槽位数（引擎 `--batch N`）。**四档均为单流 1**；>1 会摊薄专家缓存 |
+| `parallel` | 1 | 并发槽位数（引擎 `--batch N`）。**四档均为单流 1**；>1 会摊薄专家缓存。并行时图片请求会等待文本槽空闲并独占执行，随后恢复文本批处理 |
 | `spec` | 8（6/8 GB 档无此项，投机关闭） | DFlash2 验证窗口：每轮最多验证的草稿 token 数（2–16） |
 | `draft` | `dflash2`（12/16 GB） | 投机类型：`dflash2` 需要 `draft_model` 与 `mtp_draft_vocab`；`auto` 无草稿模型时回退 prompt lookup |
 | `draft_model` | dflash2 pack | DFlash2 草稿模型 pack |

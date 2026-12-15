@@ -1,4 +1,4 @@
-# Strata (Win7 / CUDA 11.4 / sm_86)
+# Strata (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86)
 
 - Upstream: `Strata <product_version>` (engine `<engine_version>`), commit `<commit>`
 - Build: CUDA 11.4.2, MSVC 14.29, CMake 4.4, Rust stable/nightly
