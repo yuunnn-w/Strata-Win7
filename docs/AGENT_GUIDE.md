@@ -6,7 +6,7 @@
 
 Strata-Win7 是 **Windows 7 SP1 x64** 上的本地大模型推理发行版：
 
-- 推理内核来自上游开源项目 [Strata](https://github.com/Niko1221/Strata)（锁定 v0.2.31 / engine 0.1.80），
+- 推理内核来自上游开源项目 [Strata](https://github.com/Niko1221/Strata)（锁定 v0.2.33 / engine 0.1.83），
   本项目通过补丁系列（`patches/`）让它能在 **CUDA 11.4 / 驱动 474.11 / sm_75 + sm_80 + sm_86** 上编译运行；
 - `strata-server.exe`（Rust）是外壳：OpenAI 兼容 API（`/v1/chat/completions`、`/v1/completions`、
   `/v1/models`）与网页界面（对话页 + 监控页），并托管引擎进程；
@@ -20,7 +20,7 @@ Strata-Win7 是 **Windows 7 SP1 x64** 上的本地大模型推理发行版：
 
 ```text
 strata-server.exe        外壳：HTTP + 网页 + 托管引擎/视觉进程
-strata-engine.exe        推理引擎（strata 0.1.80，GGUF 路线）
+strata-engine.exe        推理引擎（strata 0.1.83，GGUF 路线）
 strata-device.exe        设备辅助程序
 strata-vision.exe        图片编码器（CPU）
 cudart64_110.dll cublas64_11.dll cublasLt64_11.dll   CUDA 11.4 运行库

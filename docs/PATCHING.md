@@ -59,7 +59,7 @@ Remove-When: 上游原生支持时删除
     `cudaOccupancyMaxActiveClusters`）只在 `__CUDACC__` 下声明（回退发射用 `<<<>>>`，宿主编译器不能解析）；
     cluster 路径由调用点先检查 sm_90/PTX，sm_86 不会真正走 cluster。
 - 覆盖方式：`.cu` 由 `--pre-include` 注入；宿主 .cpp（`session.cpp`/`mtp.cpp`/`verify.cpp`/`vmm.cpp`/
-  `expert_cache.cpp`）各只加一行 `#include <strata/cuda/cuda11_compat.hpp>`，不再逐处改写调用。
+  `expert_cache.cpp`/`dflash2.cpp`）各只加一行 `#include <strata/cuda/cuda11_compat.hpp>`，不再逐处改写调用。
 - `pdl.hpp`：host 侧 PDL 代码加 `CUDART_VERSION >= 12000`。
 - `sampler.cu`：cluster 采样在 CUDA < 12 直接返回 false。
 - `qsa_decode_attn.cu`：`__grid_constant__` 在 CUDA < 11.7 退化为 `const`。
@@ -72,7 +72,9 @@ Remove-When: 上游原生支持时删除
 
 - `pinned.cu`：局部 `constexpr` 改为 `static constexpr`（lambda 使用）。
 - `iq_kernels.cu`：C++20 模板 lambda 改为 C++17 泛型 lambda + `s26_expand` 辅助。
-- `moe_fused_iq.cu`：局部 `constexpr bool` 改为 `enum : bool` 常量，避免 nvcc 11.4 在 lambda 中求值失败。
+- `moe_fused_iq.cu` 与共享的 `moe_fused_iq_body.inc`：wrapper 的 `GU`/`NT`/`F16`/`DM16` 与共享体内局部 `constexpr bool` 改为 `static constexpr bool`（外层非 lambda 路径用 `enum : bool`），并把 lambda 中仍被 nvcc 11.4 误捕获的 `KLEAN` 改为仅依赖模板参数的 `iq_klean_on<>()`；共享 include 同时覆盖主文件与 Qwen3.6 形状副本。
+- `kernels.cu`：`gr_write_norm_rs_tok_kernel` 的 `V8` 改为 `static constexpr bool`，避免同一 lambda 常量捕获问题。
+- `r9700_q4_draft.hpp`：lambda 内的变长数组改用完整限定的 `TreePlan16::kMaxT`，绕过 MSVC 14.29 把外层局部常量误当作捕获成员的问题。
 - `prefill.cpp`：range-for 初始化器里的 lambda 提前到命名变量（MSVC 19.29 解析 bug）。
 
 ### 0003-gdn-movmatrix-fallback

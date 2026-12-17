@@ -140,11 +140,11 @@ jobs:
 
 ### 4.1 版本号
 
-- `UPSTREAM.lock.product_version`：上游产品版本（例如 `0.2.31`）。
-- `UPSTREAM.lock.engine_version`：引擎版本（例如 `0.1.80`）。
+- `UPSTREAM.lock.product_version`：上游产品版本（例如 `0.2.33`）。
+- `UPSTREAM.lock.engine_version`：引擎版本（例如 `0.1.83`）。
 - 本项目 `VERSION`：外壳与补丁的版本号。
-- Release tag：`v<product_version>-win7.<build>`，例如 `v0.2.31-win7.1`。
-- Release title：`Strata 0.2.31 (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86) build 1`。
+- Release tag：`v<product_version>-win7.<build>`，例如 `v0.2.33-win7.1`。
+- Release title：`Strata 0.2.33 (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86) build 1`。
 
 ### 4.2 发布内容
 

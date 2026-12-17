@@ -15,7 +15,7 @@
 | MSVC | VS2019 Build Tools 16.11 / 14.29.30133 |
 | CMake / Ninja | 4.4.5 / 独立副本 |
 | Rust | stable + `nightly-2026-11-28`（`-Z build-std`，Win7 目标） |
-| 上游 | Strata v0.2.31，commit `53f58154d`，engine 0.1.80（此前为 v0.2.30 / 0.1.79） |
+| 上游 | Strata v0.2.33，commit `4f07a6b18`，engine 0.1.83（此前为 v0.2.31 / 0.1.80） |
 
 ## 构建
 
@@ -117,6 +117,21 @@ cargo test --workspace --locked      # 6 chat / 2 golden / 13 engine / 30 server
 结论：没有统计显著的赢家。Unsloth 的 mean KL 略低、空间效率更好；GSQ 的 top-1 略高。
 **交付选择 GSQ-RCO IQ3_S + PLE-Q8_0**：top-1 最高（关键 token 误差更低），mean KL 的差异不显著。
 对应文件：`trunk40.gguf` 16.13 GB + `pack-trunk40/` 1.88 GB + `ple-Q8_0.gguf` 21.76 GB。
+
+## 上游 v0.2.33 升级验证（RTX 3060 12 GB）
+
+- 六个补丁在 v0.2.33 上全部严格重放：更新 `0001` 的 `verify.cpp`/`dflash2.cpp`，更新 `0002` 的
+  `moe_fused_iq_body.inc`、`moe_fused_iq.cu`、`kernels.cu` 与 `r9700_q4_draft.hpp` 以适配 CUDA 11.4 /
+  MSVC 14.29；`0003`–`0006` 不变。
+- 多架构构建成功，fatbin 含 180 个 cubin 条目（仅 sm_75 / sm_80 / sm_86）与 60 个 PTX 条目（仅 sm_86）；
+  `strata.exe` 约 201 MiB，engine/device Win7 导入审计均 0 findings。
+- 12 GB 档启动成功，256K、DFlash2 spec=8，专家缓存 4,807 / 10,240，空闲显存约 1,145 MiB。
+  文本返回 `V033_OK`，双色图回答 red and blue；64-token 短基准两次 69.3 / 115.4 tok/s，均值 92.3 tok/s
+  （16-token 预热 56.9 tok/s），与此前 92.5 tok/s 同量级。
+- WebUI 缓存修复实测：首轮正常结束的 Qwen4 回复在第二轮请求中携带完整 `reasoning_content`，
+  后续问答正确；恢复的旧会话不回放。
+- `cargo check` 零警告，`cargo test --workspace --locked` 全绿（server 30 + HTTP e2e 12 等），
+  `node tools/mdcheck.mjs` 21 用例通过；sm_75 / sm_80 仍只有编译验证。
 
 ## 上游 v0.2.31 与多架构交付验证（RTX 3060 12 GB）
 

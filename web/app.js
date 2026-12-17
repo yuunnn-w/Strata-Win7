@@ -113,6 +113,18 @@ $("api-key").onchange = () => saveApiKey(true);
 
 let health = {model: "strata", family: null, images: false, max_context: 0};
 const healthContext = () => (health.engine && health.engine.context) || health.max_context || 0;
+// Qwen4 completed reasoning is part of the assistant turn. Replay it only for an unchanged,
+// completed, tool-free reply from this in-memory session, to keep the next prompt on the cache path.
+const qwen4CacheReplies = new WeakMap();
+function qwen4CacheKey(family, model, effort) {
+  return family === "qwen4" && model && ["low", "high", "xhigh"].includes(effort) ? JSON.stringify([model, effort]) : "";
+}
+function canReplayQwen4Reply(m) {
+  const prev = qwen4CacheReplies.get(m);
+  const key = qwen4CacheKey(health && health.family, health && health.model, thinkingForFamily(settings.thinking));
+  return !!prev && !!key && prev.key === key && prev.text === m.text && prev.reasoning === m.reasoning &&
+         !m.stopped && !m.interrupted && !m.error && !m.fromThinking && !(m.tools || []).length;
+}
 function thinkingForFamily(v, family = health && health.family) {
   if (family === "hy4") {
     if (v === "none" || v === "no_think" || v === "off") return "none";
@@ -1763,7 +1775,7 @@ function assistantMessages(m) {
   // The server leaves such a turn out of the prompt itself (serve/frontend.py, #843); reasoning_content rides along.
   if (!ran.length) {
     const msg = {role: "assistant", content: m.text || ""};
-    if (!m.text && m.reasoning) msg.reasoning_content = m.reasoning;
+    if (m.reasoning && (!m.text || canReplayQwen4Reply(m))) msg.reasoning_content = m.reasoning;
     return [msg];
   }
   const out = [];
@@ -2083,8 +2095,9 @@ async function generateReply(opts = {}) {
       if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
       if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
 
+      const cacheKey = qwen4CacheKey(health.family, body.model, body.reasoning_effort);
       let firstAt = null, thinkStart = null, usage = null;
-      let toolCalls = [], finishReason = null;
+      let toolCalls = [], finishReason = null, streamDone = false;
       try {
         const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
                                                        signal: controller.signal});
@@ -2123,7 +2136,7 @@ async function generateReply(opts = {}) {
             buf = buf.slice(nl + 1);
             if (!line.startsWith("data:")) continue;              // ": keep-alive" comments while a long prompt is read
             const data = line.slice(5).trim();
-            if (data === "[DONE]") continue;
+            if (data === "[DONE]") { streamDone = true; continue; }
             let j;
             try { j = JSON.parse(data); } catch (e) { continue; }
             if (j.error) throw new Error(j.error.message || tr("toast.engineError", "the engine reported an error"));
@@ -2133,7 +2146,9 @@ async function generateReply(opts = {}) {
               // an interjection waited for a running tool: it has its result now, so the answer can stop
               if (busy.cutAfterTool && !busy.cut && !(m.tools || []).some((t) => t.state === "running")) { busy.cut = true; controller.abort(); }
             }
-            const d = (j.choices && j.choices[0] && j.choices[0].delta) || {};
+            const choice = j.choices && j.choices[0];
+            if (choice && choice.finish_reason) finishReason = choice.finish_reason;
+            const d = (choice && choice.delta) || {};
             const lastTool = m.tools && m.tools.length ? m.tools[m.tools.length - 1] : null;   // a new round after a tool
             if (d.tool_calls) {
               for (const tc of d.tool_calls) {
@@ -2142,7 +2157,6 @@ async function generateReply(opts = {}) {
                                  arguments: (tc.function && tc.function.arguments) || "{}"};
               }
             }
-            if (j.choices && j.choices[0] && j.choices[0].finish_reason) finishReason = j.choices[0].finish_reason;
             if (d.reasoning_content) {
               if (!firstAt) firstAt = performance.now();
               if (!thinkStart) thinkStart = performance.now();
@@ -2164,6 +2178,10 @@ async function generateReply(opts = {}) {
       }
       const cut = busy.cut;                              // an interjection ended it: kept as written, marked interrupted
       if (cut) wasCut = true;
+      if (cacheKey && round === 0 && !finishing && streamDone && finishReason === "stop" &&
+          !m.stopped && !m.error && !cut && !wasCut && m.text && m.reasoning && !(m.tools || []).length) {
+        qwen4CacheReplies.set(m, {key: cacheKey, text: m.text, reasoning: m.reasoning});
+      }
       if (agentOn && !final && finishReason === "tool_calls" && toolCalls.length && !m.stopped && !m.error && !cut) {
         if (round >= AGENT_MAX_ROUNDS) {
           // K-2: one last round without tools, so the model finishes the answer from what it has.
