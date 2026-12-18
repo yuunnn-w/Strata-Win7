@@ -1,166 +1,134 @@
-# 补丁指南
+# 补丁与上游更新
 
-## 1. 目录与顺序
+本仓库不改上游的推理逻辑，只让它能在 CUDA 11.4 + MSVC 14.29 + C++17 + Windows 7 上编译和运行。
+所有改动都在 `patches/` 里，按 `patches/series` 的顺序应用。
 
-```text
-patches/
-├─ series
-├─ 0001-cuda11-api-compat.patch
-├─ 0002-cxx17-compat.patch
-├─ 0003-gdn-movmatrix-fallback.patch
-├─ 0004-dflash2-enable.patch
-└─ README.md
+## 1. 机制
+
+- `UPSTREAM.lock` 固定上游仓库、tag、commit 和版本号。构建脚本只认这个文件。
+- `tools/build-engine.ps1` 先 `git reset --hard <commit>` 回到干净源码，再按 `series` 依次 `git apply`。
+  严格应用失败会退回 `--3way` 并明确告警，最终失败就停止构建。
+- `tools/patch_doctor.py` 在干净的检出上检查每个补丁能否无 fuzz 应用、补丁头是否齐全、
+  关键保护宏是否还在、`git diff --check` 是否干净。CI 每次都会跑它。
+
+生成补丁（在新版上游源码上手工改完之后）：
+
+```bash
+git -C .upstream diff -- <这个补丁涉及的文件> > patches/000X-*.patch   # 新文件先 git add -N
 ```
 
-`series` 每行一个补丁文件名，按应用顺序排列。构建脚本和 CI 都只读 `series`，不假设文件名。
+然后把原来的 `Subject/Upstream-Area/Guard/Why/Remove-When` 头拼回文件最前面。
+用脚本写补丁文件时要保证是 LF 换行，CRLF 会让 `git apply` 把每一行都当成带尾随空格。
 
-## 2. 补丁头部约定
+## 2. 补丁头
 
-每个补丁的第一段（在 diff 之前）必须说明：
+每个补丁文件在 diff 之前必须有：
 
 ```text
 Subject: 一句话说明
-Upstream-Area: engine/src/...（涉及的上游区域）
-Guard: CUDART_VERSION < 12000 / STRATA_WIN7_* / CMAKE_*
-Why: 为什么必须改；不改会怎样
-Remove-When: 上游原生支持时删除
+Upstream-Area: 涉及的上游路径
+Guard: 保护这个改动的宏或条件
+Why: 不改会怎样
+Remove-When: 上游满足什么条件时可以删掉
 ```
 
-`git format-patch` 的邮件头不是必需的；`git apply` 能应用的 unified diff 即可。
-
-## 3. 改动原则
-
-1. **能加兼容层就不改上游逻辑。**
-   - CUDA 12 API：加 `cuda11_compat.hpp`，用 `--pre-include` 注入。
-   - DFlash2 不可用：加 `dflash2_absent.cpp`，用 CMake 选项切换。
-2. **所有改动带版本保护。**
-   - `#if defined(CUDART_VERSION) && CUDART_VERSION < 12000`。
-   - `#if defined(STRATA_WIN7_NO_DFLASH2)`。
-   - 这样同一份源码在 CUDA 12/13 上仍然编译。
-3. **不破坏现代构建。**
-   - CI 的 `build-modern` job 用 CUDA 13 做 compile-only。
-   - 任何 `#if` 必须有 `#else` 分支保留原行为。
-4. **不混入无关改动。**
-   - 不格式化、不重命名、不升级第三方库。
-   - 一个补丁只解决一类问题，便于 rebase。
-5. **上游修复后删除补丁。**
-   - 在 `patches/README.md` 的“已废弃”表记录版本和原因。
-
-## 4. 已实现补丁说明
+## 3. 现在的六个补丁
 
 ### 0001-cuda11-api-compat
 
-- 新增 `engine/include/strata/cuda/cuda11_compat.hpp`（`CUDART_VERSION < 12000` 才生效）：
-  - **重载 shim**：`cudaGraphInstantiate(exec, graph, flags)` 三参形式（11.x 只有五参）转发到
-    `cudaGraphInstantiateWithFlags`；`cudaGetDriverEntryPoint(name, ptr, flags, result)` 四参形式与
-    `cudaDriverEntryPointQueryResult` 枚举（11.x 没有查询结果参数）。
-    上游调用点保持 CUDA 12 写法原样编译，**新出现的调用点不再需要打补丁**。
-  - launch-attribute 部分（`cudaLaunchConfig_t`/`cudaLaunchAttribute`/`cudaLaunchKernelEx`/
-    `cudaOccupancyMaxActiveClusters`）只在 `__CUDACC__` 下声明（回退发射用 `<<<>>>`，宿主编译器不能解析）；
-    cluster 路径由调用点先检查 sm_90/PTX，sm_86 不会真正走 cluster。
-- 覆盖方式：`.cu` 由 `--pre-include` 注入；宿主 .cpp（`session.cpp`/`mtp.cpp`/`verify.cpp`/`vmm.cpp`/
-  `expert_cache.cpp`/`dflash2.cpp`）各只加一行 `#include <strata/cuda/cuda11_compat.hpp>`，不再逐处改写调用。
-- `pdl.hpp`：host 侧 PDL 代码加 `CUDART_VERSION >= 12000`。
-- `sampler.cu`：cluster 采样在 CUDA < 12 直接返回 false。
-- `qsa_decode_attn.cu`：`__grid_constant__` 在 CUDA < 11.7 退化为 `const`。
-- `qsa_prompt_attn.cu`：`if constexpr (PREFETCH)` 改为直接模板表达式（nvcc 11.4 对 lambda 内局部 constexpr 有 bug）。
-- `fused_gr.cu`：lambda 里 `sm`/`down_smem` 显式捕获（nvcc 11.4 的 constexpr 捕获问题）。
-- `verify.cpp`：`cudaGraphInstantiateFlagUseNodePriority` 与节点优先级 API 条件编译。
-- `remote_experts.cpp`：`cudaInitDevice` → `cudaSetDevice` + `cudaSetDeviceFlags`。
+CUDA 12 才有的 launch / graph / driver-entry API。
+
+- 新增 `engine/include/strata/cuda/cuda11_compat.hpp`，只在 `CUDART_VERSION < 12000` 时生效：
+  `cudaGraphInstantiate(exec, graph, flags)` 三参重载转发到 `cudaGraphInstantiateWithFlags`；
+  `cudaGetDriverEntryPoint(name, ptr, flags, result)` 四参重载补上 11.x 没有的查询结果参数；
+  `cudaLaunchConfig_t` / `cudaLaunchAttribute` / `cudaLaunchKernelEx` / cluster occupancy 只在
+  `__CUDACC__` 下声明，回退实现用 `<<<>>>` 发射。
+- `.cu` 由构建参数 `--pre-include` 注入这个头；宿主 `.cpp`（`session.cpp`、`verify.cpp`、`mtp.cpp`、
+  `vmm.cpp`、`expert_cache.cpp`、`dflash2.cpp`、`remote_experts.cpp`）各只加一行 include。
+  这样上游新写的调用点保持 CUDA 12 的写法也能编过，通常不需要再打补丁。
+- 剩下的个别地方仍然要直接改：`pdl.hpp` 的 host 侧 PDL 路径、`sampler.cu` 的 cluster 采样、
+  `qsa_*_attn.cu` 的 `__grid_constant__` 与 lambda 内 constexpr、`fused_gr.cu` 的显式捕获、
+  `verify.cpp` 的节点优先级 API。
 
 ### 0002-cxx17-compat
 
-- `pinned.cu`：局部 `constexpr` 改为 `static constexpr`（lambda 使用）。
-- `iq_kernels.cu`：C++20 模板 lambda 改为 C++17 泛型 lambda + `s26_expand` 辅助。
-- `moe_fused_iq.cu` 与共享的 `moe_fused_iq_body.inc`：wrapper 的 `GU`/`NT`/`F16`/`DM16` 与共享体内局部 `constexpr bool` 改为 `static constexpr bool`（外层非 lambda 路径用 `enum : bool`），并把 lambda 中仍被 nvcc 11.4 误捕获的 `KLEAN` 改为仅依赖模板参数的 `iq_klean_on<>()`；共享 include 同时覆盖主文件与 Qwen3.6 形状副本。
-- `kernels.cu`：`gr_write_norm_rs_tok_kernel` 的 `V8` 改为 `static constexpr bool`，避免同一 lambda 常量捕获问题。
-- `r9700_q4_draft.hpp`：lambda 内的变长数组改用完整限定的 `TreePlan16::kMaxT`，绕过 MSVC 14.29 把外层局部常量误当作捕获成员的问题。
-- `prefill.cpp`：range-for 初始化器里的 lambda 提前到命名变量（MSVC 19.29 解析 bug）。
+nvcc 11.4 没有 C++20，另外它对 lambda 里引用函数作用域的 `constexpr` 局部量有 bug（会报
+"the value of \*this cannot be used as a constant"）。做法是把这类常量改成
+`static constexpr`（或在非 lambda 路径用 `enum : bool`），需要参与编译期判断的改成模板参数函数。
+
+- `pinned.cu`、`prefill/kernels.cu`、`dense_i8_tc.cu`、`moe_fused_iq_body.inc`：函数内局部
+  `constexpr` 改 `static constexpr`。
+- `iq_kernels.cu`：C++20 的模板 lambda 改成 C++17 泛型 lambda 加 `s26_expand` 辅助。
+- `moe_fused_iq.cu` 与共享的 `moe_fused_iq_body.inc`：wrapper 的 `GU`/`NT`/`F16`/`DM16` 同样处理，
+  lambda 里的 `KLEAN` 改成只看模板参数的 `iq_klean_on<WT, GU, WW, NT, F16>()`，条件必须和上游的
+  `KLEAN` 保持完全一致（上游加了 `T_Q2_K` / `T_Q3_K` 就要一起加）。
+- `r9700_q4_draft.hpp`：lambda 内的数组界写成完整限定的 `strata::spec::TreePlan16::kMaxT`，
+  绕开 MSVC 14.29 把外层局部常量当成捕获成员的问题。
+- `prefill.cpp`：range-for 初始化器里的 lambda 提前命名（MSVC 19.29 解析 bug）。
 
 ### 0003-gdn-movmatrix-fallback
 
-- `gdn_tc.cuh`：`movmatrix.sync.aligned.m8n8.trans.b16` 在 CUDA < 11.8 用两次 `__shfl_sync` 实现 8x8 b16 转置。
+`gdn_tc.cuh` 里的 `movmatrix.sync.aligned.m8n8.trans.b16` 是 PTX 7.8（CUDA 11.8）才认识的指令，
+在 11.4 用两次 `__shfl_sync` 实现同一个 8×8 b16 转置。
 
 ### 0004-dflash2-enable
 
-- `dflash2.cu`：`df2_attn_tc_env_ok()` 的静态局部 lambda 改为普通辅助函数，绕过 nvcc 11.4 `cicc` 崩溃。
-- `dflash2.cpp`：可选 `STRATA_WIN7_NO_DFLASH2` 早退，返回明确错误并回退到 MTP/lookup。
-- 新增 `dflash2_absent.cpp`：仅用于禁用 DFlash2 的 profile，提供链接占位。
+`dflash2.cu` 里 `df2_attn_tc_env_ok()` 的函数静态局部 lambda 会让 nvcc 11.4 的 `cicc` 崩溃，改成普通
+辅助函数。另外提供 `STRATA_WIN7_NO_DFLASH2` 开关和 `dflash2_absent.cpp` 占位，让不需要投机解码的
+构建也能链接通过。交付构建不开这个开关，DFlash2 实际启用。
+
+### 0005-win7-cpu-sets
+
+`GetSystemCpuSetInformation`、`GetThreadSelectedCpuSets`、`SetThreadSelectedCpuSets` 是 Windows 10
+才有的导出，静态导入会让 Win7 加载器在 `main` 之前就拒绝启动。补丁改成运行时
+`GetModuleHandle` + `GetProcAddress`，取不到就用 `GetThreadGroupAffinity` / `SetThreadGroupAffinity`
+（Vista 起就有）做可逆的处理器组亲和性绑定；Win10 以上走原来的 CPU Sets 路径，行为不变。
+`STRATA_WIN7_CPU_AFFINITY=0` 可以整体关掉。
 
 ### 0006-q4lite-cuda11
 
-- 新增 `engine/include/strata/cuda/fp8_soft.hpp`：CUDA < 11.8 没有 `<cuda_fp8.h>`，用软件 E4M3 类型顶替
-  （FP8 scorer 是 opt-in，sm_86 不会运行，但必须能编译）。
-- `q4_qsa_bw.cu`：`cuda_fp8.h` 改为 `CUDART_VERSION >= 11080` 条件包含，低版本走 `fp8_soft.hpp`。
-- `q4_serve_batch.hpp`：函数内的 `St`/`Sl` 提到命名空间作用域（MSVC 19.29 的 `std::construct_at`
-  不接受函数局部类作为 `std::vector` 元素）。
-- `q4lite/CMakeLists.txt`：`Q4LITE_WIN7_COMPAT` 块给宿主编译器 `/FI` 注入兼容头与 CUDA 头路径、补 `/EHsc`。
-- graph instantiate 的三参调用已由 0001 的兼容头重载覆盖，本补丁不再逐处修改 `q4_engine.cu`/`q4_mtp.cu`。
+`.strata` 引擎 `strata-q4-lite` 是另一个 C++20 工程，不在交付范围内，但补丁保留，
+让它在 CUDA 11.4 / MSVC 19.29 下也能编出来（`fp8_soft.hpp` 顶替 11.8 才有的 `<cuda_fp8.h>`、
+函数内定义的 `St`/`Sl` 提到命名空间作用域、给宿主编译器 `/FI` 注入兼容头、补 `/EHsc`）。
 
-### 构建 profile 不是补丁
+## 4. 不算补丁的东西
 
-C++17、arch 86、关闭 Inkling/Hy4 等选项由 `tools/build-engine.ps1` 的 `-D` 参数控制。上游 `CMakeLists.txt`/`cmake/` 保持原样，减少未来上游 CMake 改动带来的冲突。
+构建选项都由 `tools/build-engine.ps1` 通过 `-D` 传入，上游的 `CMakeLists.txt` 保持原样：
 
-## 5. 添加新补丁
+| 选项 | 值 |
+|---|---|
+| `STRATA_GEOMETRY` | `q4_lite`（Qwen4 的形状） |
+| `CMAKE_CUDA_STANDARD` | 17 |
+| `CMAKE_CUDA_ARCHITECTURES` | `75-real;80-real;86-real;86-virtual` |
+| `CMAKE_CUDA_FLAGS` | `--pre-include=<cuda11_compat.hpp>` |
+| `STRATA_ENABLE_CUDA` / `STRATA_NATIVE_EXPERTS` / `STRATA_PORTABLE` | ON |
+| `STRATA_BUILD_INKLING*` / `STRATA_BUILD_HY4*` / `STRATA_BUILD_TESTS` | OFF |
 
-1. 在上游干净 checkout 上做最小修改。
-2. 生成补丁：
-   ```bash
-   git -C vendor/strata diff > ../patches/0006-xxx.patch
-   ```
-   新文件先 `git add -N`，确保 diff 包含。
-3. 在补丁头部写 `Subject/Upstream-Area/Guard/Why/Remove-When`。
-4. 把文件名加入 `patches/series` 的正确位置。
-5. 运行：
-   ```bash
-   python tools/patch_doctor.py --check
-   ```
-6. 在 `docs/EXPERIMENTS.md` 记录改动原因和验证结果。
-
-## 6. 上游更新与 rebase
+## 5. 跟着上游更新
 
 ```bash
-git -C vendor/strata fetch --tags
-git -C vendor/strata checkout <new-tag/commit>
-
-while read p; do
-  git -C vendor/strata apply --3way "patches/$p" || break
-done < patches/series
+git -C .upstream fetch --tags
+python tools/upstream_check.py --fail-on-drift      # 报告最新 tag 与 lock 的差异
+# 改 UPSTREAM.lock 到新 tag，然后：
+python tools/patch_doctor.py --check
 ```
 
-冲突处理：
+`patch_doctor` 报错就按文件重做那一个补丁：在 `.upstream` 里 `git apply --reject` 看哪一节被拒，
+回到上游的新代码里重新理解，不要在 `.rej` 上硬拼。判断标准：
 
-- 不要用 `git apply --reject` 后把 `.rej` 手工拼进去；回到上游对应位置重新理解代码。
-- 如果上游新增了 CUDA 12 依赖，优先扩展 `cuda11_compat.hpp` / guard，而不是改业务逻辑。
-- 如果上游修复了某个补丁，删除补丁并更新 `patches/README.md`。
-- 如果上游改了函数签名，补丁跟随签名调整，不要用宏强行重命名。
+- 上游新增了 CUDA 12 的 API 用法 → 优先扩 `cuda11_compat.hpp`，不改业务逻辑。
+- 上游重构了被补丁覆盖的函数 → 补丁跟着新结构走，不用宏硬顶。
+- 上游修好了某个补丁要解决的问题 → 删掉补丁，并在 `patches/README.md` 记录哪个版本起不再需要。
+- 上游删了或改名了文件 → 视为需要人工处理，CI 会失败，不要靠 `--3way` 蒙过去。
 
-## 7. 补丁医生（patch_doctor.py）
+改完必须重新验证：`build-engine.ps1` 全量构建、`cuobjdump` 的架构检查（脚本自带）、
+`tools/win7_audit.py`、`cargo test --workspace --locked`、交付目录上的实机冒烟。
 
-检查项：
+## 6. 已知坑
 
-1. `UPSTREAM.lock` 格式、commit 是否存在。
-2. `series` 中每个文件存在、顺序无重复。
-3. 在干净 clone 上逐个 `git apply --check`，不允许 fuzz。
-4. 补丁头部包含必需字段。
-5. 关键 guard 标记存在（例如 `CUDART_VERSION >= 12000`、`STRATA_WIN7_NO_DFLASH2`）。
-6. `git diff --check` 无空白错误。
-7. 可选：应用后用 CUDA 13 做 compile-only，确保不破坏现代构建。
-
-## 8. 能力开关
-
-| 开关 | 默认 | 作用 |
-|---|---|---|
-| `STRATA_WIN7_NO_DFLASH2=1` | 未定义 | 用 `dflash2_absent.cpp` 替代 DFlash2，`load()` 返回错误，回退 MTP |
-| `STRATA_WIN7_CPU_AFFINITY=0` | 未定义 | 关闭 Win7 CPU 亲和性回退 |
-| `STRATA_EXPERIMENTAL_SM60` | OFF | 不进入稳定包；正式多架构目标为 sm_75 / sm_80 / sm_86 |
-| `STRATA_BUILD_TESTS` | OFF | 发布构建关闭上游测试，减少编译时间 |
-
-## 9. 失败模式
-
-| 失败 | 处理 |
-|---|---|
-| 补丁 apply 失败 | 停止，不自动跳过；输出 `git apply --3way` 的冲突文件 |
-| 编译出现新的 `cicc died` | 用“逐函数启用”法定位（见 `docs/EXPERIMENTS.md`），改写触发构造 |
-| Win7 审计出现新 API | 先查 YY-Thunks 覆盖；未覆盖则加动态加载/回退补丁 |
-| 上游删除/重命名文件 | 补丁标记为 `needs-rebase`，CI 熔断，等待人工处理 |
+- `git diff --check` 会把补丁里空上下文行的单个空格算成尾随空格；生成补丁时清掉。
+- 换 VC-LTL5 / YY-Thunks 的资产不会自动触发重链接：`build-engine.ps1`、`build-vision.ps1` 里有
+  `Repair-Win7Link` 比较资产与产物的时间戳，`strata-server` 的 `build.rs` 对这些文件声明了
+  `rerun-if-changed`。
+- 上游把 `moe_fused_iq` 的公共函数体放在 `.inc` 里同时给主文件和 Qwen3.6 形状副本用，
+  0002 必须同时覆盖两处。

@@ -22,7 +22,7 @@ assets/win7/yy-thunks/
 以发布时的最新稳定版为准；当前参考：
 
 - VC-LTL5 v5.3.1（`VC-LTL-Binary.7z`）
-- YY-Thunks v1.2.1（`YY-Thunks-Objs.zip`）
+- YY-Thunks v1.2.3（`YY-Thunks-Objs.zip`、`YY-Thunks-Lib.zip`）
 
 实际版本、下载 URL、SHA256 写入 `assets.lock`。CI 和构建脚本只认 `assets.lock`。
 

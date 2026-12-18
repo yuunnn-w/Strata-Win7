@@ -139,10 +139,12 @@ jobs:
         run: cargo build --release --locked
       - name: Check the page's Markdown renderer
         run: node tools/mdcheck.mjs
+      - name: Check the Chinese catalog covers every key the page asks for
+        run: python tools/i18n_check.py
       - name: Serve and drive the page
         run: |
-          (cd shell && ./target/release/strata-server --no-config --allow-no-tokenizer --port 8099 \
-            --engine-does-not-exist-placeholder >/dev/null 2>&1 &)
+          (cd shell && ./target/release/strata-server --no-config --allow-no-tokenizer \
+            --web-dir ../web --port 8099 >/dev/null 2>&1 &)
           sleep 2
           npm i --no-save --silent playwright
           npx playwright install --with-deps chromium
@@ -178,5 +180,5 @@ jobs:
           $tag = "v$version-win7.${{ github.run_number }}"
           $exists = gh release list --limit 100 --json tagName | ConvertFrom-Json | ForEach-Object { $_.tagName } | Select-String -Pattern "^v$version-win7\." -Quiet
           if ($exists) { Write-Host "A release for $version already exists; skipping."; exit 0 }
-          gh release create $tag dist/*.zip --title "Strata $version (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86) weekly" --notes-file docs/RELEASE_NOTES_TEMPLATE.md
+          gh release create $tag dist/*.zip --title "Strata $version (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86) weekly" --generate-notes
           gh release list --limit 100 --json tagName,createdAt | ConvertFrom-Json | Sort-Object createdAt -Descending | Select-Object -Skip 4 | ForEach-Object { gh release delete $_.tagName --yes --cleanup-tag }

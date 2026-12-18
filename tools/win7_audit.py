@@ -85,12 +85,49 @@ def dump_imports(dumpbin: str, binary: Path) -> dict[str, list[str]]:
     return imports
 
 
+def os_version(text: str) -> tuple[int, ...] | None:
+    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", text.strip())
+    if not m:
+        return None
+    return tuple(int(x or 0) for x in m.groups())
+
+
+def analyzer_gaps(text: str, allow: set[str]) -> list[dict[str, str]]:
+    """APIs the analyzer says need a newer Windows than 6.1 and that YY-Thunks does not patch.
+
+    The report has one table per imported DLL: the function, whether a thunk exists, and the first
+    Windows version that provides it.  A blank version means it is not a system API (a CUDA runtime
+    or cuBLAS export), which the loader does not resolve against Windows 7.
+    """
+    gaps: list[dict[str, str]] = []
+    section = ""
+    for line in text.splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip()
+            continue
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 3:
+            continue
+        api, ready, supported = cells[0], cells[1], cells[2]
+        if not api or api in ("API",) or set(api) <= {"-", " "}:
+            continue
+        ver = os_version(supported)
+        # 6.1.* is the target itself; only anything newer is a gap.
+        if ver is None or ver[:2] <= (6, 1):
+            continue
+        if ready.lower().startswith("y") or api in allow:
+            continue
+        gaps.append({"dll": section, "function": api, "reason": f"needs Windows {'.'.join(map(str, ver))}"})
+    return gaps
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", required=True)
     ap.add_argument("--out", default="build/audit")
     ap.add_argument("--cuda-bin", default=os.environ.get("CUDA_PATH", ""))
-    ap.add_argument("--analyzer", default="tools/yy/YY.Depends.Analyzer.exe")
+    ap.add_argument("--analyzer", default="assets/win7/yy-thunks/YY.Depends.Analyzer.exe")
     ap.add_argument("--known-gaps", default="tools/win7_known_gaps.txt")
     ap.add_argument("--allow-known-gaps", action="store_true")
     args = ap.parse_args()
@@ -131,20 +168,32 @@ def main() -> int:
             bad += len(flags)
 
     analyzer = Path(args.analyzer)
-    if analyzer.exists():
-        for b in [Path(args.engine)]:
-            md = outdir / (b.name + ".win7.md")
+    if analyzer.is_file():
+        # The analyzer reads its OS tables from Config/ beside itself and writes "<exe>.md" into its
+        # working directory, so it runs there and we move the report next to our JSON.
+        checks: dict[str, object] = {}
+        for b in [Path(args.engine).resolve()]:
             subprocess.run(
-                [str(analyzer), str(b), "/Target:6.1.7600", "/IgnoreReady"],
+                [str(analyzer.resolve()), str(b), "/Target:6.1.7600", "/IgnoreReady"],
+                cwd=str(analyzer.parent),
                 check=False,
                 capture_output=True,
                 text=True,
             )
-            if md.exists():
-                report.setdefault("analyzer", {})[str(b)] = md.read_text(encoding="utf-8", errors="replace")
-                (outdir / md.name).write_text(md.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+            md = analyzer.parent / (b.name + ".md")
+            if not md.exists():
+                checks[str(b)] = {"error": "the analyzer wrote no report"}
+                continue
+            text = md.read_text(encoding="utf-8", errors="replace")
+            md.unlink()
+            (outdir / (b.name + ".win7.md")).write_text(text, encoding="utf-8")
+            gaps = analyzer_gaps(text, known_gaps)
+            report["findings"].extend(gaps)
+            bad += len(gaps)
+            checks[str(b)] = {"gaps": gaps, "report": str(outdir / (b.name + ".win7.md"))}
+        report["analyzer"] = checks
     else:
-        report["analyzer"] = "not found (optional in this audit)"
+        report["analyzer"] = "not found (the audit then only checks import tables)"
 
     (outdir / "win7_audit.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps({"findings": bad, "report": str(outdir / "win7_audit.json")}, indent=2))

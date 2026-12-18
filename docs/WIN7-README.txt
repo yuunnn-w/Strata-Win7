@@ -13,8 +13,9 @@ Requirements
   RTX A4000 16 GB (sm_86) are the reference cards. Other architectures are
   compiled in but have not been tested on physical GPUs.
 - The CUDA 11.4 runtime DLLs shipped in this folder
-- About 38 GiB of model files and 32 GB or more of system RAM (the PLE table
-  is read from disk and does not stay in RAM)
+- About 41 GB of model files (18.0 GB model + 21.76 GB PLE table + 1.1 GB
+  picture encoder and drafter) and 32 GB or more of system RAM; the PLE table
+  is read from disk and does not stay in RAM
 
 Quick start
 -----------

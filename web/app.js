@@ -655,6 +655,13 @@ function renderContext(live, eng, last, on) {
   }
   $("ctx-note").hidden = !c.queued;
 }
+// #10010: the "Experts in VRAM" bar is the share of the model's experts held in VRAM (expert_slots / experts), as `strata monitor`
+// draws it; only an engine that does not report its expert count falls back to the cache's share of the card's memory.
+function expertsInVramPct(eng, hw) {
+  if (eng.expert_slots > 0 && eng.experts > 0) return Math.min(100, (100 * eng.expert_slots) / eng.experts);
+  const cacheBytes = (eng.expert_cache_mib || 0) * 1048576;
+  return hw.gpu_mem_total ? Math.min(100, (100 * cacheBytes) / hw.gpu_mem_total) : 0;
+}
 function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   // A one-token answer's "decode" time is prefill bookkeeping, not a decode rate (#8545).
   const lastDecode = last && last.output_tokens > 1 && Number.isFinite(last.decode_tok_s) ? last.decode_tok_s : null;
@@ -823,7 +830,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   renderContext(live, eng, last, on);
   const cacheBytes = (eng.expert_cache_mib || 0) * 1048576;
   $("slots-text").textContent = eng.expert_slots ? `${fmt(eng.expert_slots)} · ${gb(cacheBytes)} GB` : "–";
-  $("slots-bar").style.width = hw.gpu_mem_total ? `${Math.min(100, (100 * cacheBytes) / hw.gpu_mem_total)}%` : "0%";
+  $("slots-bar").style.width = `${expertsInVramPct(eng, hw)}%`;
   $("ram-text").textContent = hw.ram_total ? `${gb(hw.ram_used)} / ${gb(hw.ram_total, 0)} GB` : "–";
   const ramPct = hw.ram_total ? (100 * hw.ram_used) / hw.ram_total : 0;
   $("ram-bar").style.width = `${ramPct}%`;

@@ -111,7 +111,7 @@ index 13937cc6a..dd7de732e 100644
      if (pdl_scope() && pdl_launch_ok((const void*) kernel, stream)) {
          strata::dispatch::note("pdl: launch with a programmatic edge");
 diff --git a/engine/src/core/dflash2.cpp b/engine/src/core/dflash2.cpp
-index 2a9ce44e9..3a2d766e5 100644
+index ea58443fc..7631511f6 100644
 --- a/engine/src/core/dflash2.cpp
 +++ b/engine/src/core/dflash2.cpp
 @@ -1,5 +1,6 @@
@@ -134,7 +134,7 @@ index 2e8251b95..b098750b3 100644
  #include <cuda.h>   // #533: the virtual memory management types (the functions come through the runtime's entry points)
  #endif
 diff --git a/engine/src/core/mtp.cpp b/engine/src/core/mtp.cpp
-index 844864fed..2d5133045 100644
+index 187907fc9..6906acc06 100644
 --- a/engine/src/core/mtp.cpp
 +++ b/engine/src/core/mtp.cpp
 @@ -1,5 +1,6 @@
@@ -165,7 +165,7 @@ index 7d49b26da..2ae03999c 100644
  #endif
      // HIP has no cudaInitDevice equivalent; retain its default scheduling policy.
 diff --git a/engine/src/core/session.cpp b/engine/src/core/session.cpp
-index a88185f69..02c0dff71 100644
+index 08f2b9d20..96bb4120a 100644
 --- a/engine/src/core/session.cpp
 +++ b/engine/src/core/session.cpp
 @@ -1,5 +1,6 @@
@@ -173,10 +173,10 @@ index a88185f69..02c0dff71 100644
  #include "strata/core/session.hpp"
 +#include <strata/cuda/cuda11_compat.hpp>
  #include "strata/core/pin_budget.hpp"
+ #include "strata/core/vmm.hpp"
  #include "strata/kernels/mrope.hpp"
- #include "strata/core/progress.hpp"
 diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
-index 536840f49..ecd026167 100644
+index 3ae1af951..5fb2379b5 100644
 --- a/engine/src/core/verify.cpp
 +++ b/engine/src/core/verify.cpp
 @@ -12,6 +12,7 @@
@@ -185,9 +185,9 @@ index 536840f49..ecd026167 100644
  #include "strata/core/verify.hpp"
 +#include <strata/cuda/cuda11_compat.hpp>
  #include "strata/core/r9700_q4.hpp"
- #include "strata/core/peer_experts.hpp"
- #include "strata/core/pending_cuda_error.hpp"
-@@ -5041,7 +5042,9 @@ bool Verifier::capture(int T, std::string& err) {
+ #include "strata/core/kqp_parallel.hpp"
+ #include "strata/core/r9700_q4_draft.hpp"
+@@ -5131,7 +5132,9 @@ bool Verifier::capture(int T, std::string& err) {
  #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
      if (graph_prio_on()) {   // STRATA_GRAPH_PRIO: the nodes run at their own (captured or repaired) priorities
          apply_node_priorities(graph, T);
@@ -197,7 +197,7 @@ index 536840f49..ecd026167 100644
      }
  #endif
  #if defined(STRATA_USE_HIP)
-@@ -7439,7 +7442,8 @@ void Verifier::note_prio_tail(cudaStream_t on, int prio) {
+@@ -7565,7 +7568,8 @@ void Verifier::note_prio_tail(cudaStream_t on, int prio) {
  // capture copied none from the streams (design 1's R1: some drivers read back 0 everywhere), each priority stream's
  // nodes are found by walking its noted tails back to the noted forks and the attribute is set per node.
  void Verifier::apply_node_priorities(cudaGraph_t graph, int T) {
@@ -220,10 +220,10 @@ index 3336a49d7..fa88c7d2b 100644
  #include <mutex>
  
 diff --git a/engine/src/kernels/cuda/fused_gr.cu b/engine/src/kernels/cuda/fused_gr.cu
-index b1297b85a..3a459e414 100644
+index 2e21492c3..9d710dfca 100644
 --- a/engine/src/kernels/cuda/fused_gr.cu
 +++ b/engine/src/kernels/cuda/fused_gr.cu
-@@ -5951,7 +5951,7 @@ template <int K, int PF>
+@@ -5959,7 +5959,7 @@ template <int K, int PF>
  static void gr_down_pf_launch(const GrMulti& m, float* part, float* ssg, cudaStream_t st) {
      constexpr size_t sm = (size_t) K * N * sizeof(float);
      static bool done[64] = {};
@@ -232,7 +232,7 @@ index b1297b85a..3a459e414 100644
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, 1, PF>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sm);
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, 1, PF>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
      });
-@@ -5983,7 +5983,7 @@ template <int K, int R2V>
+@@ -5991,7 +5991,7 @@ template <int K, int R2V>
  static void gr_down_rb_launch(const GrMulti& m, float* part, float* ssg, cudaStream_t st) {
      constexpr size_t sm = (size_t) K * N * sizeof(float);
      static bool done[64] = {};
@@ -241,7 +241,7 @@ index b1297b85a..3a459e414 100644
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, R2V, 0, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sm);
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, R2V, 0, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
      });
-@@ -9769,7 +9769,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
+@@ -10493,7 +10493,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
      constexpr size_t down_smem = kDownDynXn ? (size_t) D * 4 : 0;
      if (kDownDynXn) {
          static bool done[64] = {};   // the attribute belongs to each device, not the process (a layer split runs this on several cards)
@@ -251,10 +251,10 @@ index b1297b85a..3a459e414 100644
              cudaFuncSetAttribute(gr_down_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) down_smem);
          });
 diff --git a/engine/src/kernels/cuda/qsa_decode_attn.cu b/engine/src/kernels/cuda/qsa_decode_attn.cu
-index d9a8ef19d..5551c63fa 100644
+index 0ed741b22..e82d01235 100644
 --- a/engine/src/kernels/cuda/qsa_decode_attn.cu
 +++ b/engine/src/kernels/cuda/qsa_decode_attn.cu
-@@ -389,7 +389,8 @@ __device__ __forceinline__ QsaAttnPools unpack_attn_slot(const QsaAttnSlotPtrs&
+@@ -391,7 +391,8 @@ __device__ __forceinline__ QsaAttnPools unpack_attn_slot(const QsaAttnSlotPtrs&
      else { p.k_q = (const int8_t*) x.k; p.v_q4 = (const uint8_t*) x.v; p.k_scale = x.ks; }
      return p;
  }
@@ -265,10 +265,10 @@ index d9a8ef19d..5551c63fa 100644
  #else
  #define STRATA_ATTN_GRID_CONSTANT const __grid_constant__
 diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cuda/qsa_prompt_attn.cu
-index 97d5441c5..6c321cd7b 100644
+index 4611bfcd5..19551394f 100644
 --- a/engine/src/kernels/cuda/qsa_prompt_attn.cu
 +++ b/engine/src/kernels/cuda/qsa_prompt_attn.cu
-@@ -206,7 +206,7 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __res
+@@ -216,7 +216,7 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __res
          return page >= 0 ? (page * n_kv_heads + kvh) * page_size + (cell % page_size) : -1;
      };
      auto fetch = [&](int c0) {
@@ -278,10 +278,10 @@ index 97d5441c5..6c321cd7b 100644
              for (int j = 0; j < PPT; ++j) {
                  const int i = t + j * THREADS, c = i / KP, pc = i % KP;
 diff --git a/engine/src/kernels/cuda/sampler.cu b/engine/src/kernels/cuda/sampler.cu
-index a6e8a69de..832470e04 100644
+index 172029c42..038407576 100644
 --- a/engine/src/kernels/cuda/sampler.cu
 +++ b/engine/src/kernels/cuda/sampler.cu
-@@ -1324,9 +1324,9 @@ int2* split_scratch(void* stream, size_t entries) {
+@@ -1320,9 +1320,9 @@ int2* split_scratch(void* stream, size_t entries) {
  }  // namespace
  
  bool sample_greedy_cluster(const float* logits, int n_tokens, int n_vocab, int* out, void* stream) {

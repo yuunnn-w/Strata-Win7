@@ -79,7 +79,7 @@ pub struct ModelSection {
 pub struct EngineSection {
     /// Path to strata-engine.exe; not passed to the engine.
     pub exe: Option<PathBuf>,
-    /// `strata` (GGUF, default) or `q4lite` (.strata, the 0.2.0 engine).
+    /// `strata` (GGUF, what every shipped profile uses) or `q4lite` (the `.strata` engine).
     pub kind: Option<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -345,21 +345,28 @@ mmproj = "mmproj-BF16.gguf"
 
     #[test]
     fn engine_paths_resolve_against_the_config_dir() {
-        let cfg: FileConfig = toml::from_str(r#"
+        // An absolute path on the host running the test: "already absolute" is what must survive
+        // the join, and a Windows-style path is just a relative one on Linux.
+        let absolute = if cfg!(windows) { "C:/abs/trunk40.gguf" } else { "/abs/trunk40.gguf" };
+        let cfg_text = format!(
+            r#"
 [engine]
 pack = "pack-trunk40"
 native = "trunk40.gguf"
-native_dense_gguf = "C:/abs/trunk40.gguf"
+native_dense_gguf = "{absolute}"
 model = "m.strata"
 prefill = 4096
-"#).unwrap();
+"#
+        );
+        let cfg: FileConfig = toml::from_str(&cfg_text).unwrap();
         let mut cfg = cfg;
-        cfg.base_dir = PathBuf::from("D:/delivery");
+        let base = if cfg!(windows) { "D:/delivery" } else { "/delivery" };
+        cfg.base_dir = PathBuf::from(base);
         let argv = cfg.engine_argv();
-        assert!(argv.contains(&"D:/delivery/pack-trunk40".to_string()), "{argv:?}");
-        assert!(argv.contains(&"D:/delivery/trunk40.gguf".to_string()), "{argv:?}");
-        assert!(argv.contains(&"C:/abs/trunk40.gguf".to_string()), "{argv:?}");
-        assert!(argv.contains(&"D:/delivery/m.strata".to_string()), "{argv:?}");
+        assert!(argv.contains(&format!("{base}/pack-trunk40")), "{argv:?}");
+        assert!(argv.contains(&format!("{base}/trunk40.gguf")), "{argv:?}");
+        assert!(argv.contains(&absolute.to_string()), "{argv:?}");
+        assert!(argv.contains(&format!("{base}/m.strata")), "{argv:?}");
         assert!(argv.contains(&"4096".to_string()));
     }
 

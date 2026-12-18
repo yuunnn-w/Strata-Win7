@@ -2,7 +2,47 @@
 //! Windows 8+ APIs the CRT calls.  Opt-in with `STRATA_WIN7_LTL=1` (set by `tools/build-shell.ps1 -Win7`),
 //! so an ordinary developer build stays a normal modern-CRT build.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// `cl.exe` for the host: the one on PATH, or the one under a Visual Studio 2019 install.
+fn find_cl() -> Option<PathBuf> {
+    if let Ok(cc) = std::env::var("CC")
+        && Path::new(&cc).is_file()
+    {
+        return Some(PathBuf::from(cc));
+    }
+    if let Some(from_path) = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths).find_map(|dir| {
+            let candidate = dir.join("cl.exe");
+            candidate.is_file().then_some(candidate)
+        })
+    }) {
+        return Some(from_path);
+    }
+    let edition = ["BuildTools", "Community", "Professional", "Enterprise"];
+    for root in [
+        PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\2019"),
+        PathBuf::from(r"C:\Program Files\Microsoft Visual Studio\2019"),
+    ] {
+        for edition in edition {
+            let msvc = root.join(edition).join("VC").join("Tools").join("MSVC");
+            let Ok(entries) = std::fs::read_dir(&msvc) else { continue };
+            for entry in entries.flatten() {
+                let candidate = entry
+                    .path()
+                    .join("bin")
+                    .join("Hostx64")
+                    .join("x64")
+                    .join("cl.exe");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -30,8 +70,48 @@ fn main() {
         );
         return;
     }
+    // The CRT libraries and the thunk object are link-time inputs cargo never reads: a bump under
+    // assets/win7 has to re-run this script so the crate relinks against the pinned version.
+    println!("cargo:rerun-if-changed={}", yy_obj.display());
+    for lib in ["libucrt.lib", "libvcruntime.lib", "ucrt.lib", "vcruntime.lib"] {
+        println!("cargo:rerun-if-changed={}", vc_ltl.join(lib).display());
+    }
     println!("cargo:rustc-link-search=native={}", vc_ltl.display());
     println!("cargo:rustc-link-arg=/NODEFAULTLIB:kernel32.lib");
     println!("cargo:rustc-link-arg={}", yy_obj.display());
     println!("cargo:rustc-link-arg=kernel32.lib");
+
+    // combase.dll does not exist on Windows 7, and the `windows` crate (through sysinfo) asks for
+    // CoTaskMemAlloc from it.  `win7/combase_thunks.c` defines the import thunk itself and resolves
+    // the function from ole32.dll, which has it on 6.1 and forwards it on newer systems; the linker
+    // then never pulls the combase import.  tools/win7_audit.py checks the import table afterwards.
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("win7")
+        .join("combase_thunks.c");
+    println!("cargo:rerun-if-changed={}", src.display());
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_else(|_| ".".into()));
+    match find_cl() {
+        None => println!(
+            "cargo:warning=cl.exe not found; the exe keeps its combase.dll import and will not load \
+             on Windows 7"
+        ),
+        Some(cl) => {
+            let obj = out_dir.join("combase_thunks.obj");
+            let status = Command::new(&cl)
+                .args(["/nologo", "/c", "/W3", "/Gs0"])
+                .arg(format!("/Fo{}", obj.display()))
+                .arg(&src)
+                .status();
+            match status {
+                Ok(s) if s.success() => println!("cargo:rustc-link-arg={}", obj.display()),
+                other => println!(
+                    "cargo:warning=compiling {} with {} failed ({:?}); the exe keeps its \
+                     combase.dll import",
+                    src.display(),
+                    cl.display(),
+                    other
+                ),
+            }
+        }
+    }
 }

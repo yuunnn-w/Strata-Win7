@@ -1,166 +1,144 @@
-# 构建指南
+# 构建
 
-本文只记录**已验证可用**的工具链与命令。任何版本变化都要在 `docs/EXPERIMENTS.md` 留记录。
+构建机不需要是 Windows 7，只有产物要能在 Win7 上跑。下面是验证过的组合。
 
-## 1. 工具链版本
+## 1. 工具链
 
 | 组件 | 版本 | 说明 |
 |---|---|---|
-| Windows | Windows 10/11 构建机；目标 Windows 7 SP1 x64 | 构建机不需要是 Win7 |
-| Visual Studio | VS2019 Build Tools 16.11（MSVC 14.29.30133） | CUDA 11.4 不支持 VS2022 的 14.44 |
-| Windows SDK | 10.0.26100（或 VS2019 自带 10.0.19041） | 只用于编译 |
-| CUDA | 11.4.2（V11.4.120） | `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4` |
-| CMake | 4.4.x（官方安装版） | 不要使用 w64devkit 自带的 CMake |
-| Ninja | 独立副本（`tools/ninja.exe`） | 不要放在 w64devkit 目录旁边，否则 CMake 会推断 MinGW 的 ld/windres |
-| Rust | 最新 stable；Win7 构建用最新 nightly | `Cargo.lock` 固定依赖 |
-| Python | 3.11+ | 仅工具脚本（patch doctor / upstream check） |
+| Visual Studio | VS2019 Build Tools 16.11（MSVC 14.29.30133） | CUDA 11.4 不支持 VS2022 的编译器 |
+| Windows SDK | 10.0.19041 或 10.0.26100 | 只用头和导入库 |
+| CUDA | 11.4.2（V11.4.120） | 装在 `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4` |
+| CMake | 4.4.5 | 不要用 w64devkit 里的 CMake |
+| Ninja | 1.13.2，独立副本放在 `tools/ninja.exe` | 放在 w64devkit 旁边会让 CMake 推断出 MinGW 的 ld/windres |
+| Rust（Win7 产物） | `nightly-2026-12-17` + `rust-src` | `-Z build-std` 需要完整组件，所以按日期固定 |
+| Rust（测试） | stable 1.100.1 | 单元测试与集成测试跑宿主目标 |
+| Python | 3.14 | 只跑工具脚本 |
+| Node | 26 | 只跑网页测试，不进发布包 |
+| VC-LTL5 / YY-Thunks | 5.3.1 / 1.2.3 | 按 `assets/win7/assets.lock` 下载校验 |
 
-## 2. 环境初始化（PowerShell）
+## 2. 取上游源码并打补丁
 
-```powershell
-# VS2019 环境（注意：不要把 vcvars 的输出重定向到 nul，会破坏环境初始化）
-& "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-
-$env:CUDA_PATH = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4"
-$env:CUDA_PATH_V11_4 = $env:CUDA_PATH
-$env:PATH = "$env:CUDA_PATH\bin;$env:PATH"
-```
-
-## 3. 应用补丁
+一般不用手动做——`tools/build-engine.ps1` 会读 `UPSTREAM.lock`，自己 clone / checkout / 应用补丁。
+手工重放只用于调试补丁：
 
 ```powershell
 git clone https://github.com/Niko1221/Strata.git vendor/strata
-git -C vendor/strata checkout 3f72fa282604d2405e00a73c928c5076bc0c0df0
-
-Get-Content patches/series | ForEach-Object {
-  git -C vendor/strata apply --3way "..\patches\$_"
-}
+git -C vendor/strata checkout (Select-String -Path UPSTREAM.lock -Pattern 'commit = "([^"]+)"').Matches[0].Groups[1].Value
+Get-Content patches/series | ForEach-Object { git -C vendor/strata apply "patches/$_" }
 ```
 
-## 4. 配置引擎
+检查补丁能不能干净重放：
 
-路径中的反斜杠在 CMake `-D` 参数里容易触发转义错误（例如 `\P`）。RC/MT 使用**正斜杠**或让 CMake 从 PATH 查找。
+```bash
+python tools/patch_doctor.py --check      # 在 .upstream 里逐个 git apply，任何 fuzz 都算失败
+python tools/upstream_check.py --fail-on-drift   # lock 与上游最新 tag 是否一致
+```
+
+需要走代理时（GitHub 可以，ModelScope 不行）：`build-engine.ps1 -Proxy http://127.0.0.1:7890`。
+
+## 3. 引擎
 
 ```powershell
-$src = "D:\Code\LLM\Strata-Win7\Strata-Win7\vendor\strata\engine"
-$build = "D:\Code\LLM\Strata-Win7\Strata-Win7\build\engine"
-$ninja = "D:\Code\LLM\Strata-Win7\Strata-Win7\tools\ninja.exe"
-$compat = "$src\include\strata\cuda\cuda11_compat.hpp"
-
-cmake -S $src -B $build -G Ninja `
-  -DCMAKE_MAKE_PROGRAM="$ninja" `
-  -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
-  -DCMAKE_RC_COMPILER="C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/rc.exe" `
-  -DCMAKE_MT="C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/mt.exe" `
-  -DCMAKE_BUILD_TYPE=Release `
-  -DCMAKE_CUDA_COMPILER="$env:CUDA_PATH\bin\nvcc.exe" `
-  -DCUDAToolkit_ROOT="$env:CUDA_PATH" `
-  "-DCMAKE_CUDA_ARCHITECTURES=75-real;80-real;86-real;86-virtual" `
-  -DCMAKE_CUDA_STANDARD=17 `
-  -DCMAKE_CUDA_FLAGS="--pre-include=$compat" `
-  -DSTRATA_GEOMETRY=q4_lite `
-  -DSTRATA_ENABLE_CUDA=ON `
-  -DSTRATA_BUILD_TESTS=OFF `
-  -DSTRATA_NATIVE_EXPERTS=ON `
-  -DSTRATA_PORTABLE=ON `
-  -DSTRATA_BUILD_INKLING=OFF -DSTRATA_BUILD_INKLING2=OFF `
-  -DSTRATA_BUILD_HY4_FLASH=OFF -DSTRATA_BUILD_HY4=OFF
+.\tools\build-engine.ps1 -Configuration Release -BuildDir build\engine
 ```
 
-关键参数：
+脚本做的事：载入 VS2019 的 `vcvars64.bat` 环境、设 `CUDA_PATH`、取上游源码、按 `patches/series`
+打补丁、配置并构建 `strata` 和 `strata-device`。关键参数：
 
-- `CMAKE_CUDA_STANDARD=17`：nvcc 11.4 不支持 C++20。
-- `CMAKE_CUDA_ARCHITECTURES=75-real;80-real;86-real;86-virtual`：一个 fatbin 包含 Turing、Ampere 的原生 cubin 和 sm_86 PTX。上游正式支持下限是 sm_75；sm_60/70 等实验路径不进入稳定交付。PowerShell 中分号列表必须加引号。
-- `STRATA_GEOMETRY=q4_lite`：Qwen4-35B-A3B 的模型形状；默认的 `flash_next` 是 Qwen3.8-Flash-Next，不能用于 Qwen4。
-- `--pre-include=.../cuda11_compat.hpp`：给所有 CUDA 翻译单元提供 CUDA 12 launch API 的回退类型。
-- `STRATA_PORTABLE=ON`：`/MT` 静态 CRT，避免 UCRT DLL。
-- 关闭 Inkling/Hy4/Inkling2：非 Qwen4 目标，减少编译时间和补丁面。
+| 参数 | 作用 |
+|---|---|
+| `-DSTRATA_GEOMETRY=q4_lite` | Qwen4-35B-A3B 的形状。默认的 `flash_next` 是 Qwen3.8-Flash-Next，跑不了 Qwen4 |
+| `-DCMAKE_CUDA_STANDARD=17` | nvcc 11.4 没有 C++20 |
+| `-DCMAKE_CUDA_ARCHITECTURES=75-real;80-real;86-real;86-virtual` | 一个 fatbin 覆盖 Turing + Ampere，另带 sm_86 的 PTX。PowerShell 里分号列表必须加引号 |
+| `-DCMAKE_CUDA_FLAGS=--pre-include=<cuda11_compat.hpp>` | 给所有 CUDA 翻译单元注入 CUDA 12 API 的兼容声明 |
+| `-DSTRATA_PORTABLE=ON` | `/MT` 静态 CRT |
+| `-DSTRATA_BUILD_TESTS=OFF`、关掉 Inkling / Inkling2 / Hy4 / Hy4-Flash | 非目标形状，省编译时间也少一处补丁面 |
+| `-DCMAKE_EXE_LINKER_FLAGS` | 指向 `assets/win7` 的 VC-LTL5 库与 YY_Thunks_for_Win7.obj |
 
-## 5. 编译
+产物在 `build\engine\strata.exe`（发布包里改名 `strata-engine.exe`）和 `strata-device.exe`。
+脚本最后会用 `cuobjdump --list-elf` / `--list-ptx` 核对产物里真的有请求的架构，缺了就报错。
+
+## 4. 视觉编码器
 
 ```powershell
-cmake --build $build --target strata -j 12
-cmake --build $build --target strata-device -j 8
+.\tools\build-vision.ps1        # 产物 build\vision\bin\strata-vision.exe
 ```
 
-产物：
+它编的是上游 `terminal/tools/vision` 里的小工程，同样链接 VC-LTL5 与 YY-Thunks。
 
-```text
-build/engine/strata.exe          # q4_lite，多架构 fatbin
-build/engine/strata-device.exe
-```
-
-## 6. 运行验证
-
-```powershell
-$env:PATH = "$env:CUDA_PATH\bin;$env:PATH"
-.\build\engine\strata-device.exe --list-devices
-```
-
-预期（RTX 3060）：
-
-```text
-device 0: NVIDIA GeForce RTX 3060
-  compute capability 8.6, 12.0 GiB
-```
-
-`strata.exe --help` 应打印完整参数表，不依赖模型。
-
-## 7. Rust 外壳
+## 5. Rust 服务器
 
 ```powershell
 cd shell
-cargo build --release --locked
-cargo test --locked
+cargo test --workspace --locked           # 宿主目标，跑全部单元测试与 HTTP 端到端测试
+.\tools\build-shell.ps1 -Win7             # 发布产物（win7 目标 + build-std + VC-LTL5/YY-Thunks）
 ```
 
-Win7 目标：
+不加 `-Win7` 得到的是普通 Windows 版，只能在本机调试用。
+
+## 6. 系统兼容检查
+
+```bash
+python tools/win7_audit.py --engine build/engine/strata.exe \
+    --cuda-bin "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4" --out build/audit
+```
+
+引擎、`strata-device`、`strata-vision`、`strata-server` 都要跑一遍，findings 必须为 0。
+做法见 [WIN7.md](WIN7.md) 第 7 节。
+
+## 7. 组装发布包
 
 ```powershell
-rustup toolchain install nightly
-rustup component add rust-src --toolchain nightly
-cargo +nightly build --release -Z build-std=std,panic_abort `
-  --target x86_64-win7-windows-msvc
+.\tools\package.ps1 -EngineBuild build\engine `
+  -VisionExe build\vision\bin\strata-vision.exe `
+  -ShellExe shell\target\x86_64-win7-windows-msvc\release\strata-server.exe `
+  -Out dist -MetadataDir <模型目录>
 ```
 
-## 7.5 视觉编码器（strata-vision）
+`-MetadataDir` 用来附带 `expert-profile.bin` 与 `draft_vocab.bin`（它们由权重派生，不是权重本体）。
+包内容见 [ARCHITECTURE.md](ARCHITECTURE.md) 第 8 节；`SHA256SUMS` 在打包时生成，用
+`sha256sum -c SHA256SUMS` 校验。权重和 `mmproj-BF16.gguf` 不在包里，来源见 `MODEL.txt`。
 
-视觉输入使用 CPU 版 `strata-vision`（mmproj-BF16.gguf，own tower）：
+## 8. 网页的离线测试
 
-```powershell
-.\tools\build-vision.ps1
+```bash
+node --check web/app.js
+node tools/mdcheck.mjs                 # Markdown 渲染规则，21 个用例
+node tools/web_smoke.js http://127.0.0.1:8099/   # 需要 Playwright；先用 --no-config 起一个不带引擎的服务
 ```
 
-或手动：
-
-```powershell
-cmake -S vendor\strata\terminal\tools\vision -B build\vision -G Ninja `
-  -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=OFF
-cmake --build build\vision --target strata-vision -j 8
+```bash
+python tools/i18n_check.py          # 代码与 HTML 里出现的每个 tr()/data-i18n 键都要在 zh.json 里有条目
 ```
 
-产物：`build\vision\bin\strata-vision.exe`。Win7 注入 VC-LTL5/YY-Thunks 同引擎。
+中文是完整维护的那一份语言文件，缺一个键就意味着中文界面里混进英文。其他语言允许不全，
+`i18n.js` 会回退到代码里的英文原文，所以只对 `zh` 报错。`--show-unused` 会额外列出没有任何
+字面调用的条目（很多键是运行时拼出来的，仅供参考）。
 
-## 8. 常见问题
+## 9. 常见问题
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| CMake 用 `ld.exe`/`windres.exe` 链接 | 使用了 w64devkit 的 CMake/Ninja | 用官方 CMake + 独立 ninja；不要把 ninja 放在 w64devkit 目录旁 |
-| `Cannot find compiler 'cl.exe' in PATH` | vcvars 输出被重定向破坏，或 PATH 被覆盖 | 直接 `call vcvars64.bat`，不要 `>nul` |
-| `Invalid character escape '\P'` | `-DCMAKE_RC_COMPILER` 传了带反斜杠的路径 | 改用正斜杠 |
-| `-std=c++20 is not defined` | nvcc 11.4 | 使用 `CMAKE_CUDA_STANDARD=17` |
-| `cudaLaunchConfig_t` undefined | CUDA 12 API | 确保 `--pre-include=cuda11_compat.hpp` |
-| `movmatrix` unknown instruction | CUDA 11.4 ptxas | 已由 `gdn_tc.cuh` 的 shuffle 回退处理 |
-| `cicc died 0xC0000005` | nvcc 11.4 对静态局部 lambda 的 bug | 已由 `df2_attn_tc_env_ok` 改写处理；新崩溃需按 `docs/PATCHING.md` 定位 |
-| Rust 找不到 MSVC 链接器 | 未在 VS 环境里运行 cargo | 先 `vcvars64.bat`，再 cargo |
-| `api-ms-win-crt-*.dll missing` | 链接了动态 UCRT | 使用 VC-LTL5 / `-Z build-std`；检查 target |
-| Win7 加载失败，缺 CPU Sets API | `SetThreadSelectedCpuSets` 等 Win10 API | 已由 `patches/0005-win7-cpu-sets.patch` 回退 |
+| CMake 用了 `ld.exe` / `windres.exe` | 用了 w64devkit 的 CMake 或 ninja | 换官方 CMake，ninja 用 `tools/ninja.exe` |
+| `Cannot find compiler 'cl.exe' in PATH` | vcvars 的输出被重定向到 nul，环境没导入 | 直接调用 `vcvars64.bat`，不要重定向 |
+| `Invalid character escape '\P'` | `-D` 参数里传了带反斜杠的 Windows 路径 | RC/MT 路径用正斜杠 |
+| `-std=c++20 is not defined` | nvcc 11.4 | `CMAKE_CUDA_STANDARD=17` |
+| `cudaLaunchConfig_t` 未定义 | 缺 CUDA 12 的类型 | 确认 `--pre-include=cuda11_compat.hpp` 生效 |
+| `movmatrix` 不是已知指令 | ptxas 11.4 | 补丁 0003 的 shuffle 回退 |
+| `cicc died 0xC0000005` | nvcc 11.4 对某些构造崩溃（常见于 lambda 里的局部 constexpr、静态局部 lambda） | 按 [PATCHING.md](PATCHING.md) 的方法改写构造；0002 / 0004 里有现成例子 |
+| `-Z build-std` 报缺标准库源 | 用了组件不全的 nightly | 用 `build-shell.ps1` 里固定的日期版本 |
+| 升级 VC-LTL / YY-Thunks 后产物没变 | 它们是链接期输入，构建系统不按内容跟踪 | 脚本会检测资产更新并删除产物重链接；Rust 侧由 `build.rs` 的 `rerun-if-changed` 处理 |
+| 在 Win7 上启动即失败，提示找不到某个 DLL | 二进制导入了 Win8+ 才有的 DLL | 跑 `tools/win7_audit.py`；`combase.dll` 这类问题按 `shell/crates/strata-server/win7/combase_thunks.c` 的做法处理 |
 
-## 9. 发布包
+## 10. 改上游版本时
 
-```powershell
-.\tools\package.ps1 -EngineBuild build\engine -VisionExe build\vision\bin\strata-vision.exe -ShellExe shell\target\release\strata-server.exe -Out dist
-```
-
-可选 `-MetadataDir <模型目录>` 附带 `expert-profile.bin` 与 `draft_vocab.bin`。
-包内容见 [ARCHITECTURE.md](ARCHITECTURE.md) §8 与 [CI.md](CI.md) §4.2。
+1. `python tools/upstream_check.py` 看有没有新 tag。
+2. 改 `UPSTREAM.lock`，跑 `python tools/patch_doctor.py --check`，需要重做的补丁按
+   [PATCHING.md](PATCHING.md) 处理。
+3. 全量构建引擎与视觉，跑审计。
+4. `cargo test --workspace --locked`、`node --check`、`node tools/mdcheck.mjs`。
+5. 更新 `VERSION`、`shell/Cargo.toml`、`shell/crates/strata-server/src/lib.rs` 里的
+   `UPSTREAM_VERSION`、`profiles/*.toml` 与 `strata.toml` 的头注释，以及文档里引用的版本号。
+6. 如果上游网页有值得合并的改动，按 [web/UPSTREAM.md](../web/UPSTREAM.md) 记录基线并合并。
+7. 在真机上跑一遍交付目录（加载、文本、图片、测速），重新生成 `SHA256SUMS`。

@@ -11,7 +11,7 @@ File   : Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf  (16,613,949,728 B)
          sha256 4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6
 Local  : trunk40.gguf            16,127,163,712 B  7f255a4dabaa601b32d1fd34e256d01b6df9a03dee2f4ba3baaacb1beaf77e96
          pack-trunk40/            1,879,028,617 B  (native pack: index.txt, dense.bin, expert blobs, tokenizer/)
-Convert:  Strata's split/repack tools (docs/QWEN4_SUPPORT.md §2.4); the pack stores the
+Convert:  Strata's split/repack tools (docs/MODEL.md section 4); the pack stores the
           experts natively and the dense tensors through --compat-bf16.
 
 PLE / n-gram table
@@ -60,6 +60,6 @@ DFlash2 drafter: Apache 2.0. The Strata engine and its tools: MIT — see NOTICE
 Why IQ3_S
 ---------
 In this project's 254-position KL test (reference UD-Q8_K_XL), GSQ-RCO IQ3_S had the highest
-next-token top-1 agreement (92.1%); mean KL 0.0868 nats/token. The measurement method, the
-comparison against Unsloth UD quantizations and the multi-slot/DFlash2 numbers are in
-docs/EXPERIMENTS.md of the source repository.
+next-token top-1 agreement (92.1%); mean KL 0.0868 nats/token. The method, the comparison against
+Unsloth UD quantizations and the DFlash2 parameter scan are in docs/MODEL.md of the source
+repository.

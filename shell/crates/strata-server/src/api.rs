@@ -282,7 +282,7 @@ pub struct HealthResponse {
     pub family: &'static str,
     /// Whether this server accepts pictures.
     pub images: bool,
-    /// Image generation is not part of 0.1.0.
+    /// This server does not generate pictures.
     pub image_generation: bool,
     pub thinking: bool,
     pub engine: EngineHealth,

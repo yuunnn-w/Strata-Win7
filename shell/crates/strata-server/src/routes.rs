@@ -211,7 +211,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
 }
 
 async fn settings_get() -> Json<serde_json::Value> {
-    // The page only needs to know whether its per-client settings are shared server-wide; 0.1.0 keeps them local.
+    // The page only needs to know whether its per-client settings are shared server-wide; they are not.
     Json(json!({"shared": false}))
 }
 
@@ -227,7 +227,7 @@ async fn settings_post(
 }
 
 async fn mcp() -> Json<serde_json::Value> {
-    // No MCP servers in 0.1.0; the page hides its tool lab when the list is empty.
+    // No MCP servers here; the page hides its tool lab when the list is empty.
     Json(json!({"servers": [], "tools": []}))
 }
 

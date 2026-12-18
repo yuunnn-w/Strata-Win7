@@ -1,7 +1,8 @@
 //! Spawning and driving a `strata --serve` process.
 //!
-//! One process serves one request at a time (the shell serializes; `--parallel` is passed through to
-//! the engine but batch `BGEN` is not used in 0.1.0).  A background pump owns the engine's stdout and
+//! One process serves the model: a text request takes a `GEN` / `T` / `DONE` round, and with a `--batch N`
+//! engine each request holds a slot driven by `BGEN` / `BT` / `BDONE` (see `batch.rs`).  A background
+//! pump owns the engine's stdout and
 //! forwards parsed events; a [`StopHandle`] can write `STOP` while a request is streaming, so a client
 //! that disconnects stops the engine's decode instead of letting it run to `max_new`.
 
@@ -75,7 +76,7 @@ pub struct GenerateRequest {
     pub ids: Vec<u32>,
     /// `GENI`: a `SVE1` embeddings file produced by `strata-vision`.
     pub embeddings: Option<PathBuf>,
-    /// `GEN 0 prefill=1` (split serving); not used in 0.1.0.
+    /// `GEN 0 prefill=1` (split serving); the shell does not use it.
     pub prefill_only: bool,
 }
 

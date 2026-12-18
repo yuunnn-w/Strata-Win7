@@ -1,192 +1,99 @@
-# Windows 7 兼容性设计
+# Windows 7 兼容
 
-## 1. 目标
+目标是在 Windows 7 SP1 x64 上原生运行，不依赖 VxKex / KernelEx 这类兼容层，也不要求系统装 UCRT
+可再发行包（`vcruntime140.dll`、`api-ms-win-crt-*`），除了编译进二进制的 YY-Thunks 桩。
+只有 x64。
 
-在 **Windows 7 SP1 x64** 上原生运行，不依赖：
+## 1. 两类问题
 
-- VxKex / KernelEx 等兼容层；
-- UCRT 可再发行包（`vcruntime140.dll` / `api-ms-win-crt-*`）；
-- Windows 8+ 的 API 垫片（除 YY-Thunks 编译进二进制的桩）。
-
-## 2. 两层问题
-
-| 层 | 失败表现 | 方案 |
+| 问题 | 现象 | 做法 |
 |---|---|---|
-| CRT | `api-ms-win-crt-runtime-l1-1-0.dll is missing` | VC-LTL5；引擎 `/MT`；Rust `-Z build-std` |
-| Windows API | `The procedure entry point ... could not be located in KERNEL32.dll` | YY-Thunks；源码级动态加载/回退 |
+| C 运行库 | `api-ms-win-crt-runtime-l1-1-0.dll is missing` | VC-LTL5 把 UCRT 的导入换成 `msvcrt.dll`；引擎 `/MT`；Rust 用 `-Z build-std` 的 win7 目标 |
+| 系统 API | `The procedure entry point … could not be located in KERNEL32.dll`，或整个 DLL 不存在 | YY-Thunks 提供桩；我们自己动太高的 API 就改成运行时探测加回退 |
 
-## 3. 引擎侧（C++/CUDA）
+## 2. 版本要求
 
-### 3.1 静态 CRT
+| 项目 | 值 |
+|---|---|
+| 系统 | Windows 7 SP1 x64 |
+| 显卡驱动 | 474.11（R470 分支，Win7 的最后一个；CUDA 11.4 要求 ≥ 471.11） |
+| CUDA 工具包 | 11.4.2（Win7 驱动能带的最高版本） |
+| VC-LTL5 | 5.3.1 |
+| YY-Thunks | 1.2.3 |
 
-- `STRATA_PORTABLE=ON` 让 CMake 使用 `MultiThreaded`（`/MT`）。
-- 已验证 `strata.exe` 只依赖 `KERNEL32.dll`、`ADVAPI32.dll`、`cudart64_110.dll`、`cublas64_11.dll`，没有 `api-ms-win-crt-*`。
-- 仍然建议链接 VC-LTL5：某些静态 CRT 路径可能引用 UCRT 符号，VC-LTL5 把它们重定向到 `msvcrt.dll`，并提供 Win7 可用的实现。
+VC-LTL5 与 YY-Thunks 的下载 URL 和 SHA256 固定在 `assets/win7/assets.lock`，
+`tools/fetch-assets.ps1` 按它下载校验，构建脚本只认这份锁定文件。升级时两个版本号一起改，
+然后重链接三个 C++ 程序和 Rust 外壳（构建脚本会检测资产比产物新并强制重链接）。
 
-### 3.2 VC-LTL5 集成
+## 3. 引擎与视觉（C++）
 
-资产：
+- `STRATA_PORTABLE=ON` 让 CMake 用 `/MT` 静态 CRT，产物不依赖 UCRT DLL。
+- 链接时加上 VC-LTL5 的导入库并把 `kernel32.lib` 放在 YY-Thunks 的 `.obj` 之后：
+  `/LIBPATH:<assets/win7/vc-ltl/x64> /NODEFAULTLIB:kernel32.lib <YY_Thunks_for_Win7.obj> kernel32.lib`。
+  顺序很重要，先解析到 `kernel32.lib` 的导入桩，Win8+ 的 API 就不会被绑死。
+- Win10 才有的 CPU Sets API 由补丁 `0005` 改成运行时解析加处理器组亲和性回退（见
+  [PATCHING.md](PATCHING.md)）。
+- 运行期依赖只剩：`KERNEL32`、`ADVAPI32`、`msvcrt`、`ole32`、`cudart64_110`、`cublas64_11`。
+
+## 4. Rust 服务器
+
+- 目标 `x86_64-win7-windows-msvc`，配 `-Z build-std=std,panic_abort`。工具链按日期固定
+  （`tools/build-shell.ps1` 的 `-Toolchain`，当前 `nightly-2026-12-17`）：滚动安装的 `nightly`
+  有时组件不全，`build-std` 会失败，所以要用一个完整安装过的日期版本，升级时换日期并重新验证。
+- `build.rs` 在 `STRATA_WIN7_LTL=1` 时链接同一套 VC-LTL5 导入库和 YY-Thunks 桩；不设置时就是普通
+  Windows 构建，方便日常开发。
+- `win7/combase_thunks.c`：`windows` crate（经 sysinfo）会用 raw-dylib 直接绑到 `combase.dll`，
+  而这个 DLL 从 Windows 8 才有，Win7 加载器会直接拒绝启动。这个文件自己定义
+  `__imp_CoTaskMemAlloc`，运行时从 `ole32.dll` 取同名导出（6.1 上有，更新的系统里是转发），
+  链接器因此不会引入 combase 的导入项。构建脚本用 `cl /c` 编它，找不到 `cl.exe` 会给出警告。
+- 服务器自身的网络与进程代码只用 Win7 可用的 API；tokio 的 IOCP（`GetQueuedCompletionStatusEx`）是
+  Vista 起的。硬件采样会调 `nvidia-smi`、PDH 与 powrprof，这些都存在于 Win7。
+- 最终导入表：`KERNEL32`、`WS2_32`、`ADVAPI32`、`NTDLL`、`PSAPI`、`PDH`、`POWRPROF`、`SHELL32`、
+  `OLEAUT32`、`msvcrt`，没有 `api-ms-win-*`、没有 UCRT、没有 `combase`。
+
+## 5. CUDA 运行库
+
+随包发布三个 DLL（按 CUDA Toolkit EULA 再分发），它们只依赖 `KERNEL32`：
 
 ```text
-assets/win7/vc-ltl/x64/
-├─ libucrt.lib
-├─ libvcruntime.lib
-├─ ucrt.lib
-└─ vcruntime.lib
+cudart64_110.dll   CUDA 11.4.2
+cublas64_11.dll    cuBLAS 11.6.1（依赖 cublasLt64_11.dll）
+cublasLt64_11.dll
 ```
 
-CMake 注入（`build.rs` 或工具链文件）：
+必须和 `strata-engine.exe` 放在同一个目录。
 
-```cmake
-target_link_directories(strata PRIVATE assets/win7/vc-ltl/x64)
-target_link_libraries(strata PRIVATE libucrt libvcruntime ucrt vcruntime)
+## 6. 一个包对应多种显卡
+
+引擎编成 `sm_75` / `sm_80` / `sm_86` 的原生 cubin 加 `sm_86` 的 PTX：Turing（GTX 16 / RTX 20 / T4000）、
+Ampere（RTX 30 / A 系列）用同一个二进制，不需要为 A4000 重编。
+`build-engine.ps1` 构建完会用 `cuobjdump --list-elf` / `--list-ptx` 核对产物里确实有对应架构，
+而不是只信 CMake 的缓存。上游支持的最低计算能力是 sm_75，sm_50–sm_70 的实验路径不进稳定包。
+
+## 7. 怎么检查
+
+```bash
+python tools/win7_audit.py --engine build/engine-v34-multi/strata.exe \
+    --cuda-bin "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4" --out build/audit
 ```
 
-注意：链接顺序要让 VC-LTL5 的库先于系统默认库；必要时使用 `/NODEFAULTLIB:ucrt.lib` 等。
+脚本做三件事：
 
-### 3.3 YY-Thunks 集成
+1. `dumpbin /imports`：发现 `api-ms-win-*` 或名单里的 Win8+ API 就报错。
+2. `YY.Depends.Analyzer /Target:6.1.7600 /IgnoreReady`：逐个 DLL 段看 `Supported OS`，
+   高于 6.1 且没有 YY-Thunks 桩的函数算作问题（不是系统 API 的 CUDA 导出会被跳过）。
+3. 把两份报告写在 `--out` 目录里。
 
-资产：
+`tools/win7_known_gaps.txt` 现在是空的，任何新的导入都会让 CI 失败。四个程序
+（引擎、设备工具、视觉、服务器）都要过这一关。
 
-```text
-assets/win7/yy-thunks/YY_Thunks_for_Win7.obj
-```
+## 8. 还没验证的
 
-链接：
+| 项目 | 状态 |
+|---|---|
+| Win7 SP1 真机启动与推理 | 未做；导入表与 API 分析已通过 |
+| RTX A4000 16 GB、6 GB / 8 GB 显存档 | 未做，配置按预算推算 |
+| sm_75 / sm_80 实机 | 只有编译与 fatbin 内容验证 |
+| Win7 上的绝对性能 | 未测；可能低于 Win10 上的同一配置 |
 
-```cmake
-target_link_options(strata PRIVATE
-  "assets/win7/yy-thunks/YY_Thunks_for_Win7.obj"
-  "/NODEFAULTLIB:kernel32.lib"
-  "kernel32.lib")
-```
-
-顺序关键：YY-Thunks 的 `.obj` 必须在 `kernel32.lib` 的导入桩之前解析，否则 Win8+ API 仍会从 `kernel32.lib` 绑定。
-
-### 3.4 CPU Sets（必须补丁）
-
-`strata.exe` 当前静态导入：
-
-```text
-SetThreadSelectedCpuSets
-GetSystemCpuSetInformation
-```
-
-这三个 API 在 Windows 10 1607+ 才可用；`dumpbin` 还显示 `GetThreadSelectedCpuSets`（同为 Win10 CPU Sets API）。Win7 加载器会拒绝启动。
-
-2026-12-08 的 YY.Depends.Analyzer 结果（Target 6.1.7600）在 KERNEL32 下列出 `GetSystemCpuSetInformation` 和 `SetThreadSelectedCpuSets`，Supported OS 均为 `10.0.10240`；`GetThreadSelectedCpuSets` 由 dumpbin 另行确认。
-
-补丁设计：
-
-1. 在 `compat/win7_cpu_affinity.hpp` 中提供：
-   ```cpp
-   using GetSystemCpuSetInformationFn = BOOL (WINAPI*)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
-   using SetThreadSelectedCpuSetsFn = BOOL (WINAPI*)(HANDLE, const ULONG*, ULONG);
-   ```
-2. 运行时 `GetModuleHandleW(L"kernel32.dll")` + `GetProcAddress`。
-3. 若解析失败：
-   - `SetThreadGroupAffinity`（Win7 支持处理器组，最多 64 逻辑处理器一组）；
-   - `SetThreadAffinityMask`（单组）；
-   - 拓扑查询用 `GetLogicalProcessorInformationEx`。
-4. 回退失败时保持默认调度并记录 warning，不阻止引擎启动。
-5. 环境变量 `STRATA_WIN7_CPU_AFFINITY=0` 可关闭。
-
-需要修改的上游位置：
-
-- `engine/src/kernels/cpu/pool_affinity_win.hpp`
-- `engine/src/kernels/cpu/pool.cpp`
-- `engine/src/program/generate.cpp`
-
-验收：`dumpbin /imports strata.exe` 不再出现这两个符号。
-
-### 3.5 其他 Win8+ API
-
-用 `dumpbin /imports` + YY.Depends.Analyzer 全量扫描，重点名单：
-
-- `GetSystemTimePreciseAsFileTime`
-- `WaitOnAddress` / `WakeByAddressSingle`
-- `ProcessPrng`
-- `GetThreadDescription` / `SetThreadDescription`
-- `CreateFile2`
-- `GetFirmwareType`
-- `GetSystemCpuSetInformation` / `SetThreadSelectedCpuSets`
-- `GetTempPath2W`
-- `GetPackageFamilyName`
-- `SetThreadSelectedCpuSets`
-
-当前 `strata.exe` 只发现 CPU Sets 两项；CUDA DLL 只依赖 `KERNEL32`（仍需 Analyzer 确认具体函数）。
-
-## 4. Rust 外壳侧
-
-### 4.1 目标
-
-`x86_64-win7-windows-msvc` + `-Z build-std=std,panic_abort`。
-
-### 4.2 工具链
-
-```powershell
-rustup toolchain install nightly
-rustup component add rust-src --toolchain nightly
-cargo +nightly build --release -Z build-std=std,panic_abort `
-  --target x86_64-win7-windows-msvc
-```
-
-### 4.3 链接 VC-LTL5 / YY-Thunks
-
-`build.rs`：
-
-```rust
-fn main() {
-    let target = std::env::var("TARGET").unwrap_or_default();
-    if target.contains("win7") {
-        println!("cargo:rustc-link-search=native=assets/win7/vc-ltl/x64");
-        println!("cargo:rustc-link-search=native=assets/win7/yy-thunks");
-        println!("cargo:rustc-link-arg=assets/win7/yy-thunks/YY_Thunks_for_Win7.obj");
-        println!("cargo:rustc-link-arg=/NODEFAULTLIB:kernel32.lib");
-        println!("cargo:rustc-link-arg=kernel32.lib");
-    }
-}
-```
-
-### 4.4 运行时行为
-
-- 不在 Rust 侧静态调用 Win10 API；需要时通过 `windows-sys` 动态加载或直接使用 Win7 可用 API。
-- Tokio 的 IOCP 在 Win7 可用；`GetQueuedCompletionStatusEx` 是 Vista+，安全。
-- 随机数：Rust std 的 `ProcessPrng` 仅在 Win10+ 路径；`build-std` 的 win7 目标会走 `RtlGenRandom` 路径，需验证。
-- 时间：`GetSystemTimePreciseAsFileTime` 由 YY-Thunks 回退；或 std 的 win7 目标避免使用。
-
-## 5. CUDA DLL
-
-| DLL | 依赖 | 说明 |
-|---|---|---|
-| `cudart64_110.dll` | KERNEL32 | CUDA 11.4.2 |
-| `cublas64_11.dll` | KERNEL32, cublasLt64_11.dll | cuBLAS 11.6.1 |
-| `cublasLt64_11.dll` | KERNEL32 | cuBLASLt |
-
-已用 `dumpbin /imports` 确认只依赖 KERNEL32；仍需 YY.Depends.Analyzer 对具体函数做 Win7 校验。
-
-## 6. 驱动
-
-- Win7 最后驱动分支 R470；目标版本 **474.11**（用户确认）。
-- CUDA 11.4 要求驱动 >= 471.11；474.11 满足。
-- 发布包不包含驱动；README 说明安装 474.11。
-
-## 7. 验证矩阵
-
-| 检查 | 工具 | 通过标准 |
-|---|---|---|
-| 静态导入 | `dumpbin /imports` | 无 `api-ms-win-*`；无 Win8+ API（白名单除外） |
-| 依赖分析 | `YY.Depends.Analyzer.exe /Target:6.1.7600 /IgnoreReady` | KERNEL32 段无条目（`tools/win7_known_gaps.txt` 已清空） |
-| 启动 | Win7 SP1 x64 + 474.11 | 无加载器/SxS 错误 |
-| 推理 | 同上 | `/health`、一次 chat、一次流式 |
-| Rust 外壳 | 同上 | 启动、HTTP、引擎子进程 |
-| 事件日志 | 事件查看器 | 无 SideBySide / 加载器错误 |
-
-## 8. 已知限制
-
-- 仅 x64。
-- 多架构 fatbin：sm_75 / sm_80 / sm_86 原生 cubin + sm_86 PTX。RTX 3060 12GB（开发验证）与 RTX A4000 16GB（最终目标）使用 sm_86；其他架构已编译但未做实机验证。A4000 需确认 474.11 INF 包含该卡。
-- 12GB 显存需要量化模型；具体 pack 选择见 `docs/ARCHITECTURE.md` 与模型文档。
-- DFlash2 已编译，但运行时需要 pack 和额外显存；默认 MTP。
-- 视觉、Inkling/Hy4/q4lite、多 GPU 不在第一阶段。
-- Win7 上的 CUDA 性能可能低于 Win10；以实测为准。
+Win7 上的浏览器基线是 Chrome 109 或 Firefox 115 ESR，网页按这两个版本写。

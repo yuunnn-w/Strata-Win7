@@ -96,6 +96,31 @@ if ((Test-Path $vcLtlDir) -and (Test-Path $yyObj)) {
     Write-Warning "assets/win7 is missing; building with the modern CRT (not a Win7 release)"
 }
 
+# The Win7 CRT assets are link-time inputs that CMake/Ninja does not track by content: a bumped
+# VC-LTL5 / YY-Thunks would leave the old binary linked.  Drop the outputs when an asset is newer,
+# so the build relinks against the pinned version.
+function Repair-Win7Link([string[]]$Outputs, [string[]]$AssetPaths) {
+    $newest = $null
+    foreach ($a in $AssetPaths) {
+        if (-not (Test-Path $a)) { continue }
+        if (Test-Path $a -PathType Container) {
+            foreach ($f in Get-ChildItem $a -Recurse -File) {
+                if ($null -eq $newest -or $f.LastWriteTime -gt $newest) { $newest = $f.LastWriteTime }
+            }
+        } elseif ($null -eq $newest -or (Get-Item $a).LastWriteTime -gt $newest) {
+            $newest = (Get-Item $a).LastWriteTime
+        }
+    }
+    if ($null -eq $newest) { return }
+    foreach ($out in $Outputs) {
+        if (-not (Test-Path $out)) { continue }
+        if ($newest -gt (Get-Item $out).LastWriteTime) {
+            Write-Host "Win7 CRT asset is newer than $out; relinking"
+            Remove-Item $out -Force
+        }
+    }
+}
+
 # --- configure ---------------------------------------------------------------
 $compat = (Resolve-Path "$UpstreamDir\engine\include\strata\cuda\cuda11_compat.hpp").Path -replace '\\','/'
 $ninja = (Resolve-Path "tools\ninja.exe" -ErrorAction SilentlyContinue).Path
@@ -136,6 +161,7 @@ if (-not (Test-Path $rc)) {
 )
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
 
+Repair-Win7Link @("$BuildDir\strata.exe", "$BuildDir\strata-device.exe") @($vcLtlDir, $yyObj)
 & "C:\Program Files\CMake\bin\cmake.exe" --build $BuildDir --target strata -j 12
 if ($LASTEXITCODE -ne 0) { throw "Engine build failed" }
 & "C:\Program Files\CMake\bin\cmake.exe" --build $BuildDir --target strata-device -j 8

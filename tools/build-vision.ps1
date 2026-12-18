@@ -57,6 +57,32 @@ if ((Test-Path $vcLtlDir) -and (Test-Path $yyObj)) {
 )
 if ($LASTEXITCODE -ne 0) { throw "vision configure failed" }
 
+# The Win7 CRT assets are link-time inputs that CMake/Ninja does not track by content: a bumped
+# VC-LTL5 / YY-Thunks would leave the old binary linked.  Drop the outputs when an asset is newer,
+# so the build relinks against the pinned version.
+function Repair-Win7Link([string[]]$Outputs, [string[]]$AssetPaths) {
+    $newest = $null
+    foreach ($a in $AssetPaths) {
+        if (-not (Test-Path $a)) { continue }
+        if (Test-Path $a -PathType Container) {
+            foreach ($f in Get-ChildItem $a -Recurse -File) {
+                if ($null -eq $newest -or $f.LastWriteTime -gt $newest) { $newest = $f.LastWriteTime }
+            }
+        } elseif ($null -eq $newest -or (Get-Item $a).LastWriteTime -gt $newest) {
+            $newest = (Get-Item $a).LastWriteTime
+        }
+    }
+    if ($null -eq $newest) { return }
+    foreach ($out in $Outputs) {
+        if (-not (Test-Path $out)) { continue }
+        if ($newest -gt (Get-Item $out).LastWriteTime) {
+            Write-Host "Win7 CRT asset is newer than $out; relinking"
+            Remove-Item $out -Force
+        }
+    }
+}
+
+Repair-Win7Link @("$BuildDir\bin\strata-vision.exe") @($vcLtlDir, $yyObj)
 & "C:\Program Files\CMake\bin\cmake.exe" --build $BuildDir --target strata-vision -j 8
 if ($LASTEXITCODE -ne 0) { throw "strata-vision build failed" }
 Write-Host "OK: $BuildDir\bin\strata-vision.exe"

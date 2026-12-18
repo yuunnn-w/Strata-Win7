@@ -116,8 +116,6 @@ pub struct AppState {
     pub requests: Mutex<VecDeque<RequestRecord>>,
     pub queue: Arc<Semaphore>,
     pub started: Instant,
-    /// One generation at a time (0.1.0 is serial; `--parallel` is only passed to the engine).
-    pub generation: Mutex<()>,
     /// Text batch requests share the read side; a Qwen4 picture takes the write side and GEN.
     pub picture_gate: Arc<tokio::sync::RwLock<()>>,
 }
@@ -207,7 +205,6 @@ impl AppState {
             requests: Mutex::new(VecDeque::with_capacity(request_log.max(1))),
             queue: Arc::new(Semaphore::new(max_queue)),
             started: Instant::now(),
-            generation: Mutex::new(()),
             picture_gate: Arc::new(tokio::sync::RwLock::new(())),
         }
     }

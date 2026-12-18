@@ -1,190 +1,70 @@
-# CI/CD 设计
+# CI 与发布
 
-## 1. 目标
+三个 GitHub Actions 工作流：`ci.yml`（每次 push / PR）、`weekly.yml`（每周一）、
+`resume.yml`（上游更新之后恢复）。都在 `.github/workflows/` 里。
 
-- 每次 push/PR：验证补丁、构建、测试、Win7 审计。
-- 每周：检查上游 Strata 是否有新版本；没有则构建/审计/按需发布；有则**立即失败并熔断**，等待人工更新。
-- 上游变化后，自动流程不再运行，直到维护者推送新的适配版本。
-- 发布带 Strata 版本号的可执行程序；最多保留 4 个 release。
+规则只有一条主线：上游 Strata 一发新版本，自动流程就停下并报错，直到本仓库推上适配过的新版本。
+这样不会悄悄发布一个补丁已经错位、或者跟锁定的上游不一致的包。
 
-## 2. 工作流
+## 1. ci.yml（每次改动）
 
-| 文件 | 触发 | 作用 |
+| job | 跑在 | 做什么 |
 |---|---|---|
-| `.github/workflows/ci.yml` | push / PR / workflow_dispatch | 补丁检查、构建、测试（含网页）、审计、打包 |
-| `.github/workflows/weekly.yml` | `schedule`（每周一 03:17 UTC） | 上游漂移检查、构建/审计/网页测试/按需发布、熔断 |
-| `.github/workflows/resume.yml` | push 到 `main` / workflow_dispatch | 验证新 lock + 补丁，成功后恢复周更 |
-| `.github/workflows/release.yml` | workflow_call | 创建 release、上传资产、保留最近 4 个 |
+| `guard` | ubuntu | 读仓库变量 `WIN7_CI_ENABLED`，为 `false` 时其余 job 全部跳过 |
+| `patch-check` | ubuntu | `python tools/patch_doctor.py --check` |
+| `test-shell` | ubuntu | `cargo test --locked`（协议、tokenizer、chat、HTTP 端到端） |
+| `tokenizer-golden` | ubuntu | 下载 Qwen4 的 tokenizer.json 与 chat template（13 MB，不含权重），生成 fixture GGUF，再跑上游 `qwen4/golden.json` 的 15 组逐 token 对比 |
+| `build-shell` | windows-latest | 宿主目标的 `cargo build --release --locked`（只用于网页测试） |
+| `build-engine` | self-hosted `windows,cuda114` | `tools/build-engine.ps1`（含 `cuobjdump` 的架构核对），再用 `tools/run-engine.ps1` 跑 `strata-device --list-devices` |
+| `build-vision` | self-hosted | `tools/build-vision.ps1` |
+| `build-shell-win7` | self-hosted | `tools/build-shell.ps1 -Win7`，紧接着审计 |
+| `win7-audit` | self-hosted | 引擎、视觉、Win7 外壳逐个 `tools/win7_audit.py`，findings 必须为 0 |
+| `test-web` | ubuntu | `node tools/mdcheck.mjs`（Markdown 规则）、`python tools/i18n_check.py`（中文文案不缺键），再起一个不带引擎的服务跑 `tools/web_smoke.js`（Playwright + chromium） |
+| `package` | self-hosted | `tools/package.ps1` 产出 zip 与 `SHA256SUMS` |
+| `release` | ubuntu | 只在打了 `v*-win7.*` 的 tag 时运行：创建 release、只保留最近 4 个 |
 
-所有工作流第一个 job 都是 `guard`：
+## 2. weekly.yml（每周一 03:17 UTC）
 
-```yaml
-guard:
-  runs-on: ubuntu-latest
-  outputs:
-    enabled: ${{ steps.check.outputs.enabled }}
-  steps:
-    - id: check
-      run: |
-        if [ "${{ vars.WIN7_CI_ENABLED }}" = "false" ]; then
-          echo "enabled=false" >> "$GITHUB_OUTPUT"
-          echo "::notice::Win7 CI is disabled (upstream drift or manual hold)."
-        else
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-        fi
+`guard` → `upstream` → 构建 / 审计 / 网页测试 → `publish`。
+
+`upstream` 这一步是重点：
+
+```bash
+python tools/upstream_check.py --lock UPSTREAM.lock --fail-on-drift
 ```
 
-后续 job：
+- 返回 0：lock 与上游最新 tag 一致，继续构建，并按需发布（同一个上游版本已经有 release 就跳过）。
+- 返回 2：上游有新 tag，或锁定的 commit 不在远端。这一步失败，`gh variable set WIN7_CI_ENABLED false`
+  关掉自动流程，并开一个 issue 说明需要人工 rebase。后面的构建与发布都不跑。
 
-```yaml
-build:
-  needs: guard
-  if: needs.guard.outputs.enabled == 'true'
-```
+之后的每一周，`guard` 只会打印一条 notice 然后结束，不构建、不发布。
 
-`resume.yml` 例外：它在 `WIN7_CI_ENABLED=false` 时也要运行，用于恢复。
+## 3. resume.yml（恢复）
 
-## 3. 上游漂移与熔断
+推了新的 `UPSTREAM.lock` + 适配后的补丁到 `main` 就会触发：跑 `upstream_check`（此时应当一致）、
+`patch_doctor`、引擎/视觉/外壳构建、Win7 审计，全部通过后 `gh variable set WIN7_CI_ENABLED true`
+并创建一个 release。任何一步失败都保持关闭状态，不发布。
 
-### 3.1 检查
+这个工作流不受 `guard` 限制，否则关掉以后就再也起不来了。
 
-`tools/upstream_check.py`：
+## 4. 版本与 release
 
-1. 读取 `UPSTREAM.lock`（`repo`、`ref`、`commit`）。
-2. `git ls-remote --tags --heads <repo>`。
-3. 找到最新 `v*` 语义版本 tag；比较 `ref` 和 `commit`。
-4. 输出：
-   - `same`：lock 与远端一致；
-   - `drift`：远端有更新的 tag，或 lock 的 commit 不在远端。
-5. `--fail-on-drift`：drift 时退出码 2。
+| 名称 | 含义 |
+|---|---|
+| `VERSION`（本仓库） | 外壳 + 补丁的版本，例如 `0.2.7`；改动语义时递增 |
+| `UPSTREAM.lock.product_version` | 上游产品版本，例如 `0.2.34` |
+| `UPSTREAM.lock.engine_version` | 上游引擎版本，例如 `0.1.84` |
+| release tag | `v<product_version>-win7.<run_number>`，例如 `v0.2.34-win7.1` |
+| release 标题 | `Strata 0.2.34 (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86)` |
 
-### 3.2 周更流程
+`/props` 与 `/health` 会同时报出本仓库版本与上游版本，页面上的“关于”也显示，
+所以任何一份产物都能追溯到具体上游 commit。
 
-```yaml
-name: weekly
-on:
-  schedule:
-    - cron: '17 3 * * 1'
-  workflow_dispatch:
+发布内容就是 `tools/package.ps1` 产出的 zip（不含权重）与它的 `SHA256SUMS`。
+notes 用 `gh release create --generate-notes`，内容来自两次发布之间的提交记录，
+不再单独维护一份 release notes 文档。
 
-jobs:
-  guard: ...
-  upstream:
-    needs: guard
-    if: needs.guard.outputs.enabled == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python tools/upstream_check.py --lock UPSTREAM.lock --fail-on-drift
-      - name: Disable CI on drift
-        if: failure()
-        env:
-          GH_TOKEN: ${{ secrets.CI_ADMIN_TOKEN }}
-        run: |
-          gh variable set WIN7_CI_ENABLED --body false
-          gh issue create --title "[CI] Upstream Strata changed; Win7 patches need rebase" \
-            --body "UPSTREAM.lock no longer matches the latest upstream tag. CI is disabled until a local update is pushed."
-  build:
-    needs: [guard, upstream]
-    if: needs.guard.outputs.enabled == 'true' && needs.upstream.result == 'success'
-    ...
-```
-
-注意：`if: failure()` 的步骤在 `upstream` job 失败后执行；`build` 不会运行。`gh variable set` 需要 `CI_ADMIN_TOKEN`。
-
-### 3.3 熔断后的行为
-
-- `WIN7_CI_ENABLED=false` 后，`ci.yml`、`weekly.yml` 的 `build`/`release` 全部跳过。
-- 周更仍会触发 guard，但只打印 notice 并退出，不构建、不发布。
-- 要恢复，必须由维护者推送新版本（更新 lock/补丁），触发 `resume.yml`。
-
-### 3.4 恢复流程
-
-```yaml
-name: resume
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-jobs:
-  validate:
-    runs-on: [self-hosted, windows, cuda114]
-    steps:
-      - uses: actions/checkout@v4
-      - run: python tools/upstream_check.py --lock UPSTREAM.lock
-      - run: python tools/patch_doctor.py --check
-      - run: ./tools/build-engine.ps1 -Configuration Release
-      - run: ./tools/build-shell.ps1
-      - run: python tools/win7_audit.py --build dist
-      - name: Re-enable CI and publish
-        env:
-          GH_TOKEN: ${{ secrets.CI_ADMIN_TOKEN }}
-        run: |
-          gh variable set WIN7_CI_ENABLED --body true
-          ./tools/package.ps1 -Out dist
-          gh release create "v$(Get-Content VERSION)-win7.${{ github.run_number }}" ...
-```
-
-恢复条件：
-
-- `UPSTREAM.lock` 与远端一致；
-- 补丁全部 apply；
-- 引擎构建/链接成功；
-- Win7 审计通过；
-- 外壳测试通过。
-
-任何一步失败：保持 `false`，不发布。
-
-## 4. 版本与发布
-
-### 4.1 版本号
-
-- `UPSTREAM.lock.product_version`：上游产品版本（例如 `0.2.33`）。
-- `UPSTREAM.lock.engine_version`：引擎版本（例如 `0.1.83`）。
-- 本项目 `VERSION`：外壳与补丁的版本号。
-- Release tag：`v<product_version>-win7.<build>`，例如 `v0.2.33-win7.1`。
-- Release title：`Strata 0.2.33 (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86) build 1`。
-
-### 4.2 发布内容
-
-`tools/package.ps1` 组装的目录就是交付目录的结构（权重除外）：
-
-```text
-strata-win7-<version>-x64/
-├─ strata-server.exe
-├─ strata-engine.exe
-├─ strata-vision.exe
-├─ strata-device.exe
-├─ cudart64_110.dll
-├─ cublas64_11.dll
-├─ cublasLt64_11.dll
-├─ web/                       # 对话页 / 监控页 / 独立监控页（离线、默认中文）
-├─ profiles/strata-*.toml     # 6 / 8 / 12 / 16 GB 四档
-├─ strata.toml                # 默认 16 GB 配置（路径相对自身）
-├─ start.bat, start-{6g,8g,12g,16g}.bat
-├─ MODEL.txt                  # 权重来源、sha256、获取方式（ModelScope 直连）
-├─ WIN7-README.txt
-├─ LICENSE / NOTICE / VERSION
-└─ SHA256SUMS                 # 包内全部文件（递归），不含清单自身
-```
-
-模型权重与 `mmproj-BF16.gguf` 不随程序包分发，按 `MODEL.txt` 取。
-传 `-MetadataDir <模型目录>` 时会附带由权重派生、但不是模型本体的小文件
-（`expert-profile.bin`、`draft_vocab.bin`）；不传则包仍可用，只是需要用户自己生成或下载。
-
-每个 release 的 notes 包含：
-
-- 上游 commit/tag、engine 版本；
-- CUDA/MSVC/Rust 版本；
-- 补丁列表摘要；
-- 验证结果（构建、设备、协议 golden、API/网页测试、审计、冒烟）；
-- SHA256；
-- 网页版本/UPSTREAM commit。
-
-### 4.3 保留策略
-
-最多保留 4 个 release。发布后执行：
+## 5. 只保留最近 4 个 release
 
 ```bash
 gh release list --limit 100 --json tagName,createdAt \
@@ -192,72 +72,44 @@ gh release list --limit 100 --json tagName,createdAt \
   | xargs -r -n1 gh release delete --yes --cleanup-tag
 ```
 
-注意：
+先创建新的再删旧的，避免中间没有可用版本；只删 tag，不动 `main`。
 
-- 只删除 release 的 tag，不删除 `main` 分支。
-- 先创建新 release，再清理旧 release，避免中间状态没有可用版本。
-- 如果 `gh release list` 返回不足 4 个，跳过。
+## 6. Runner
 
-## 5. Runner 设计
-
-| Runner | 用途 | 要求 |
+| Runner 标签 | 用途 | 需要装什么 |
 |---|---|---|
-| `self-hosted, windows, cuda114` | 引擎/视觉构建、Win7 审计、打包、真实 GPU 冒烟、Playwright | VS2019 16.11、CUDA 11.4.2、RTX 3060、CMake、Ninja、Python、Rust、Node（仅测试） |
-| `windows-latest` | Rust 单元测试、clippy、格式检查、Playwright | 无需 CUDA/GPU |
-| `ubuntu-latest` | patch doctor、upstream check | Python、git、jq |
-| `self-hosted, windows, win7`（可选） | Win7 真机冒烟 | Win7 SP1 x64 + 474.11 + RTX 3060 + Chrome 109/Firefox 115 |
+| `self-hosted, windows, cuda114` | 引擎与视觉构建、Win7 审计、打包、真机冒烟 | VS2019 16.11、CUDA 11.4.2、CMake、Ninja、Python、Rust、Node（只用于测试）、一块 RTX 3060 |
+| `windows-latest` | 外壳的宿主构建（给网页测试用二进制） | 无 CUDA |
+| `ubuntu-latest` | Rust 测试、补丁与上游检查、网页测试 | Python、git、jq、Node |
+| `self-hosted, windows, win7`（可选） | Win7 真机冒烟 | Win7 SP1 x64 + 474.11 + sm_86 卡 + Chrome 109 / Firefox 115 |
 
-GitHub 托管 runner 没有 CUDA 11.4 + VS2019 组合；如需全托管，可安装 CUDA 11.4 + VS2019 Build Tools，但构建时间和稳定性较差。推荐 self-hosted。网页测试的 Node 只装在 runner 上，不进入发布包。
+GitHub 托管的 runner 没有 CUDA 11.4 + VS2019 这套组合，所以引擎构建用自建 runner。
+网页测试用的 Node 和 Playwright 只装在 runner 上，发布包本身运行时不需要 Node。
 
-## 6. 权限与 secret
+## 7. 权限与变量
 
-| 名称 | 类型 | 权限/用途 |
+| 名称 | 类型 | 用途 |
 |---|---|---|
-| `WIN7_CI_ENABLED` | Repository variable | `true`/`false`；熔断开关 |
-| `CI_ADMIN_TOKEN` | Secret（fine-grained PAT） | Actions variables 写、Contents 写、Issues 写、Releases 写 |
-| `GITHUB_TOKEN` | 自动 | 检出、上传 artifact、创建 release（按需） |
+| `WIN7_CI_ENABLED` | repository variable | 熔断开关，只有 `upstream` 失败或人工可以改 |
+| `CI_ADMIN_TOKEN` | secret（fine-grained PAT） | 写 Actions variables、开 issue、发布 release |
+| `GITHUB_TOKEN` | 自动 | 检出、上传 artifact |
 
-不要在日志中打印 PAT。`gh variable set` 只在 drift/恢复步骤使用。
+`pull_request` 不使用 `CI_ADMIN_TOKEN`；fork 的 PR 不会跑 self-hosted runner。
+日志里不打印 PAT。第三方二进制只从 `assets/win7/assets.lock` 里固定了 SHA256 的 URL 取。
 
-### 6.1 审计基线
+## 8. 缓存
 
-三个二进制（引擎、视觉、外壳）的导入审计必须归零；`tools/win7_known_gaps.txt` 为空，CI 不传 `--allow-known-gaps`。新增导入会直接失败。
+- Rust：用 `Swatinem/rust-cache`，key 含 `Cargo.lock` 的哈希与目标三元组。
+- 引擎：缓存 CMake/Ninja 产物目录，key 含 `UPSTREAM.lock`、`patches/**` 的哈希、CUDA 与 MSVC 版本。
+- 不缓存 `vendor/strata` 打完补丁的状态：每次都从锁定的 commit 重新检出再打补丁，保证可复现。
 
-## 7. 构建缓存
-
-- Rust：`Swatinem/rust-cache`，key 包含 `Cargo.lock` 哈希和 target。
-- CUDA/引擎：缓存 `build/engine` 的 CMake/Ninja 产物；key 包含 `UPSTREAM.lock`、`patches/**` 哈希、CUDA/MSVC 版本。
-- 不要缓存 `vendor/strata` 的修改后状态；每次从 lock 重新 clone/checkout，保证可复现。
-
-### 7.1 测试矩阵
-
-| 层 | 测试 | Runner | 失败处理 |
-|---|---|---|---|
-| 补丁 | `patch_doctor.py`、干净 clone `git apply --check` | ubuntu | 失败，不发布 |
-| 引擎 | `strata --help`、`strata-device --list-devices` | self-hosted cuda114 | 失败，不发布 |
-| 协议 | mock engine fixture：`GEN` 逗号 id、位置参数 `DONE`、`LP`/`PP`/`RESUME` | windows | 失败，不发布 |
-| Tokenizer | 上游 `qwen4/golden.json` 15 组逐 token | windows | 失败，不发布 |
-| API | OpenAI Python SDK：流式/非流式/tools/stop/取消；SSE 帧断言 | windows | 失败，不发布 |
-| 视觉 | `strata-vision --help`、`READY`、`ENC` 四象限图 | self-hosted cuda114 | 失败，不发布 |
-| 网页 | `tools/mdcheck.mjs`（Markdown 块与内联规则、HTML 转义、流式半截代码块）；Playwright 冒烟：对话页默认中文与 `?lang=en`、`/monitor.html` 渲染、控制台无错误 | ubuntu（Node 仅测试） | 失败，不发布 |
-| Win7 | 真机启动、文本、视觉、`/`、`/monitor` | self-hosted win7（可选） | 警告/失败按阶段 |
-
-网页测试的 Node/Playwright 只是 CI 工具，不进入发布包，也不改变“运行时无 Node 依赖”。
-
-## 8. 失败处理
+## 9. 失败时
 
 | 失败 | 行为 |
 |---|---|
-| 补丁 apply 失败 | CI 失败；不发布；不改变 `WIN7_CI_ENABLED`（除非是周更上游漂移） |
-| 上游漂移 | 周更失败；设置 `false`；创建 issue |
-| 构建失败 | CI 失败；保留日志 artifact；不发布 |
-| Win7 审计失败 | CI 失败；不发布；输出缺失 API 列表 |
-| 测试失败 | CI 失败；不发布 |
-| 发布失败 | 不清理旧 release；重试或手动发布 |
-
-## 9. 安全
-
-- `pull_request` 不使用 `CI_ADMIN_TOKEN`；只在 `push`/`schedule`/`workflow_dispatch` 使用。
-- 来自 fork 的 PR 不执行 self-hosted runner（GitHub 默认限制）；如需要，使用 `pull_request_target` 时要严格审查。
-- 发布产物生成 SHA256；可选 Authenticode 签名。
-- 不在 CI 中下载未固定版本的第三方二进制；`assets.lock` 记录 SHA256。
+| 补丁不能干净重放 | 构建失败，不发布；不改 `WIN7_CI_ENABLED`（周更的上游漂移除外） |
+| 上游有新 tag | 周更失败，开关置 `false`，开 issue |
+| 引擎或视觉构建失败 | 失败，保留日志 artifact，不发布 |
+| Win7 审计有问题 | 失败，不发布，输出新增的 API |
+| 测试失败 | 失败，不发布 |
+| 发布失败 | 不删除旧 release |

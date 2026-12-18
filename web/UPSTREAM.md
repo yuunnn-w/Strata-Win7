@@ -2,8 +2,12 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.33, commit `4f07a6b1821ddb9f367ed113d68341d7761b1ceb`). The page is served by our Rust
+v0.2.34, commit `eb6613fa60b2cf8ce565bd240950988ff67baf22`). The page is served by our Rust
 server at `/` and `/monitor.html`, with its assets under `/web/`.
+
+The v0.2.34 Monitor fix (#10010) is merged: the "Experts in VRAM" bar shows the share of the
+model's experts held in VRAM (`expert_slots / experts`) instead of the cache's share of the card's
+memory, falling back to the old formula only when the engine reports no expert count.
 
 The v0.2.33 Qwen4 follow-up cache fix is merged into the maintained chat loop: a completed,
 unchanged, tool-free reply's reasoning is replayed for the same model and effort so the next
@@ -22,8 +26,8 @@ Serving and endpoints:
 - Endpoints that do not exist in this product are answered by small compatibility handlers:
   `/settings` (per-client settings stay in the browser), `/mcp` (empty list); `/config` is absent,
   so the run-config card hides itself.
-- `/metrics`, `/v1/status` and `/api/requests` keep the upstream field names, and 0.2.1 fills in the
-  fields the upstream page reads but this server used to omit: prompt progress (`PP`), the reused
+- `/metrics`, `/v1/status` and `/api/requests` keep the upstream field names, and this server fills in
+  the fields the upstream page reads that a llama.cpp-style server would not provide: prompt progress (`PP`), the reused
   prefix (`RESUME`), prefill rate, the engine's `INFO` facts (expert slots, spec window, free VRAM),
   system RAM, GPU power limit, PCIe throughput, and the decode/prefill history arrays.
 - The page's own files are served with `Cache-Control: no-cache`, so an upgraded build is not read
@@ -31,8 +35,9 @@ Serving and endpoints:
 
 Language:
 
-- Chinese is the default language (`locales/zh.json`, 550+ entries); the language stays selectable
-  in About > Settings, and `?lang=` pins it for a single load.
+- Chinese is the default language (`locales/zh.json`, 620+ entries) and is the one kept complete; the
+  other catalogs fall back to the English text in the code for anything they lack. The language stays
+  selectable in About > Settings, and `?lang=` pins it for a single load.
 - The Monitor, About and the standalone `/monitor.html` pages go through the same catalogs as the
   chat; upstream left those views English-only.
 
@@ -57,7 +62,7 @@ Rendering:
 - Math is rendered by KaTeX by default (offline, vendored under `vendor/katex/`); it remains a
   switch in Chat settings.
 
-Agent tuning (0.2.3, this project only):
+Agent tuning (this project only, nothing like it upstream):
 
 - Chat settings has an "Agent 调参" switch (off by default). When on, the request carries a tool
   list and a base prompt built from the server's config schema; when off, the request is byte-identical

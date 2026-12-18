@@ -1,4 +1,4 @@
-# Compile spike for the 0.2.0 engine (strata-q4-lite, Qwen4 .strata).  Not a release build.
+# Compile spike for the .strata engine (strata-q4-lite).  Not part of a release build.
 param(
     [string]$UpstreamDir = "vendor\strata",
     [string]$BuildDir = "build\q4lite",

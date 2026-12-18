@@ -1,4 +1,4 @@
-# Strata-Win7 0.2.6 profile: 6GB VRAM production (NVMe, 32GB RAM recommended)
+# Strata-Win7 0.2.7 profile: 6GB VRAM production (NVMe, 32GB RAM recommended)
 # 权重/配置相对本文件目录解析；交付包内是 profiles/ 子目录，所以用 ../。
 [server]
 host = "127.0.0.1"
@@ -41,7 +41,7 @@ prompt_cache_spread = true
 vision = true
 
 [vision]
-# 图片输入：CPU 版 strata-vision 编码 mmproj，不占显存（0.1.0 起交付的能力）。
+# 图片输入：CPU 版 strata-vision 编码 mmproj，不占显存。
 enabled = true
 exe = "../strata-vision.exe"
 mmproj = "../mmproj-BF16.gguf"

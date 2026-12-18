@@ -4,8 +4,8 @@
 # commit 必须与 ref 对应；CI 会校验二者。
 
 repo = "https://github.com/Niko1221/Strata.git"
-ref = "v0.2.33"
-commit = "4f07a6b1821ddb9f367ed113d68341d7761b1ceb"
-product_version = "0.2.33"
-engine_version = "0.1.83"
-checked_at = "2026-12-17"
+ref = "v0.2.34"
+commit = "eb6613fa60b2cf8ce565bd240950988ff67baf22"
+product_version = "0.2.34"
+engine_version = "0.1.84"
+checked_at = "2026-12-18"

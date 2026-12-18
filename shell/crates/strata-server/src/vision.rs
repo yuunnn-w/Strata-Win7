@@ -272,7 +272,9 @@ pub async fn write_images(state: &crate::state::AppState, urls: &[String]) -> Re
                 if !state.settings.allow_remote_images {
                     return Err(VisionError::Image("remote image URLs are disabled; send a data: URL".into()));
                 }
-                return Err(VisionError::Image(format!("remote image URLs are not fetched in 0.1.0 ({url})")));
+                return Err(VisionError::Image(format!(
+                    "remote image URLs are not downloaded ({url}); send a data: URL or a local path",
+                )));
             }
         }
     }
@@ -319,7 +321,7 @@ impl VisionService {
                         ));
                     }
                     return Err(VisionError::Image(format!(
-                        "remote image URLs are not fetched in 0.1.0 ({url}); download it first"
+                        "remote image URLs are not downloaded ({url}); send a data: URL or a local path"
                     )));
                 }
             }
