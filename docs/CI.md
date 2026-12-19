@@ -102,9 +102,9 @@ gh release list --limit 100 --json tagName,createdAt \
 
 - **VS2019 Build Tools（MSVC 14.29）**：nvcc 11.4 只接受 2017–2019 的宿主编译器，镜像里的 VS2022 不行。
   只装 `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` 一个组件，SDK 用镜像自带的。
-- **CUDA 11.4.2**：只装 `nvcc`、`cudart`、`cublas`、`cublas_dev` 四个子包
-  （`Jimver/cuda-toolkit`，network 安装）。路径就是脚本期望的
-  `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4`。
+- **CUDA 11.4.2**：只装 `nvcc`、`cuobjdump`、`cudart`、`cublas`、`cublas_dev` 五个子包
+  （`Jimver/cuda-toolkit`，network 安装；缺 `cuobjdump` 时构建脚本的 fatbin 自检会失败）。
+  路径就是脚本期望的 `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4`。
 
 Win7 兼容库（VC-LTL5、YY-Thunks）由 `.github/actions/win7-assets` 处理：按
 `assets/win7/assets.lock` 用 `tools/fetch-assets.ps1` 下载、校验 SHA256、解压到 `assets/win7/`，
