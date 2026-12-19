@@ -126,6 +126,7 @@ strata-win7-<version>-x64/
 └─ logs/  sessions/          运行期生成，不在清单里，可以随时删
 ```
 
+`web/UPSTREAM.md` 是给维护者看的网页来源与合并记录，只留在源码仓库，打包时会被去掉。
 权重和 `mmproj-BF16.gguf` 不分发，按 `MODEL.txt` 取。`-MetadataDir` 指向一个模型目录时，
 包里会附带 `expert-profile.bin` 与 `draft_vocab.bin`：它们由权重派生、不是权重本身，
 但没有它们 DFlash2 与自动专家缓存会拒绝启动。
