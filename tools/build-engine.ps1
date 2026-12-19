@@ -12,6 +12,8 @@ param(
     [string]$Arch = "75-real;80-real;86-real;86-virtual",
     [string]$Geometry = "q4_lite",
     [switch]$SkipPatch,
+    # Fail instead of falling back to the modern CRT when assets/win7 is missing (CI passes this).
+    [switch]$RequireWin7,
     [string]$Proxy = $env:HTTPS_PROXY
 )
 
@@ -92,6 +94,8 @@ $yyObj = [IO.Path]::Combine($root, "assets", "win7", "yy-thunks", "YY_Thunks_for
 if ((Test-Path $vcLtlDir) -and (Test-Path $yyObj)) {
     $win7Link = "/LIBPATH:`"$vcLtlDir`" /NODEFAULTLIB:kernel32.lib `"$yyObj`" kernel32.lib"
     Write-Host "Win7 CRT: VC-LTL5 + YY-Thunks"
+} elseif ($RequireWin7) {
+    throw "assets/win7 is missing (run tools/fetch-assets.ps1); -RequireWin7 refuses to build a non-Win7 engine"
 } else {
     Write-Warning "assets/win7 is missing; building with the modern CRT (not a Win7 release)"
 }

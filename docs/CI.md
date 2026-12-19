@@ -38,9 +38,9 @@
 | `test-shell` | ubuntu | `cargo test --locked`（协议、tokenizer、chat、HTTP 端到端） |
 | `tokenizer-golden` | ubuntu | 下载 Qwen4 的 tokenizer.json 与 chat template（13 MB，不含权重），生成 fixture GGUF，跑 15 组逐 token 对比 |
 | `build-shell` | windows-2022 | 宿主目标的 `cargo build --release --locked` |
-| `build-native` | windows-2022 | 装 VS2019 + CUDA 11.4.2 → `tools/build-engine.ps1` → `tools/build-vision.ps1` → 收集三个 CUDA 运行库 DLL，产出 `native-build` |
+| `build-native` | windows-2022 | `win7-assets` → 装 VS2019 + CUDA 11.4.2 → `tools/build-engine.ps1 -RequireWin7` → `tools/build-vision.ps1 -RequireWin7` → 收集三个 CUDA 运行库 DLL，产出 `native-build` |
 | `build-shell-win7` | windows-2022 | `win7-assets` → `nightly-2026-12-17` → `tools/build-shell.ps1 -Win7`，产出 `shell-win7` |
-| `win7-audit` | windows-2022 | 对引擎、视觉、Win7 外壳跑 `tools/win7_audit.py`（含 YY.Depends.Analyzer），findings 必须为 0 |
+| `win7-audit` | windows-2022 | 对引擎、视觉、Win7 外壳逐个跑 `tools/win7_audit.py`（含 YY.Depends.Analyzer），每条的退出码都检查，findings 必须为 0 |
 | `test-web` | ubuntu | `node tools/mdcheck.mjs`、`python3 tools/i18n_check.py`、起一个不带引擎的服务跑 `tools/web_smoke.js`（Playwright + chromium） |
 | `package` | windows-2022 | `tools/package.ps1` 产出 zip 与 `SHA256SUMS`（CUDA DLL 来自 `native-build` artifact） |
 
@@ -112,7 +112,11 @@ Win7 兼容库（VC-LTL5、YY-Thunks）由 `.github/actions/win7-assets` 处理�
 
 托管 `windows-2022` 磁盘约 14 GB，所以只装必要组件、安装后删除引导程序，构建脚本按 CPU 核数
 自适应并发（`build-engine.ps1` / `build-vision.ps1` 里 `$jobs`）。引擎的完整构建在这个 runner 上
-约 40–60 分钟，所以自动流程只在有新版本时才跑它。
+约 30–50 分钟（实测 26 分钟编完引擎，加工具链安装约 30 分钟），所以自动流程只在有新版本时才跑它。
+
+`build-native` 和 `build-shell-win7` 都先走 `win7-assets`，并用 `-RequireWin7` 构建：缺少
+VC-LTL5 / YY-Thunks 时脚本直接报错，不会悄悄产出一个现代 CRT 的二进制（那样的引擎会静态导入
+`PrefetchVirtualMemory` 等 Win8+ API，审计会失败）。
 
 ## 5. 权限与变量
 

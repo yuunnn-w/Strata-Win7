@@ -74,9 +74,10 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/win7-assets
       - uses: ./.github/actions/engine-toolchain
-      - run: powershell -ExecutionPolicy Bypass -File tools/build-engine.ps1 -Configuration Release -BuildDir build/engine
-      - run: powershell -ExecutionPolicy Bypass -File tools/build-vision.ps1
+      - run: powershell -ExecutionPolicy Bypass -File tools/build-engine.ps1 -Configuration Release -BuildDir build/engine -RequireWin7
+      - run: powershell -ExecutionPolicy Bypass -File tools/build-vision.ps1 -RequireWin7
       - name: Collect the CUDA runtime DLLs
         shell: pwsh
         run: |
@@ -161,8 +162,11 @@ jobs:
       - name: Audit imports and run YY.Depends.Analyzer
         run: |
           python tools/win7_audit.py --engine build/engine/strata.exe --cuda-bin build/cuda --out build/audit
+          if ($LASTEXITCODE -ne 0) { throw "win7 audit failed for the engine" }
           python tools/win7_audit.py --engine build/vision/bin/strata-vision.exe --out build/audit-vision
+          if ($LASTEXITCODE -ne 0) { throw "win7 audit failed for the vision reader" }
           python tools/win7_audit.py --engine build/shell/strata-server.exe --out build/audit-shell
+          if ($LASTEXITCODE -ne 0) { throw "win7 audit failed for the server" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

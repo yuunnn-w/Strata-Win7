@@ -2,7 +2,9 @@
 param(
     [string]$UpstreamDir = "vendor\strata",
     [string]$BuildDir = "build\vision",
-    [string]$Configuration = "Release"
+    [string]$Configuration = "Release",
+    # Fail instead of falling back to the modern CRT when assets/win7 is missing (CI passes this).
+    [switch]$RequireWin7
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -49,6 +51,8 @@ $yyObj = [IO.Path]::Combine($root, "assets", "win7", "yy-thunks", "YY_Thunks_for
 $win7Link = ""
 if ((Test-Path $vcLtlDir) -and (Test-Path $yyObj)) {
     $win7Link = "/LIBPATH:`"$vcLtlDir`" /NODEFAULTLIB:kernel32.lib `"$yyObj`" kernel32.lib"
+} elseif ($RequireWin7) {
+    throw "assets/win7 is missing (run tools/fetch-assets.ps1); -RequireWin7 refuses to build a non-Win7 vision reader"
 } else {
     Write-Warning "assets/win7 is missing; building the vision reader with the modern CRT"
 }
