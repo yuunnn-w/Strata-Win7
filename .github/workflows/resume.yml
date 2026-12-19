@@ -207,5 +207,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $nums = gh issue list --state open --limit 100 --json number,title | ConvertFrom-Json |
-            Where-Object { $_.title -like '[CI] Upstream Strata changed*' } | ForEach-Object { $_.number }
+            Where-Object { $_.title -match '^\[CI\] Upstream Strata changed' } | ForEach-Object { $_.number }
           foreach ($n in $nums) { gh issue close $n --comment "Patch update validated by run ${{ github.run_id }}; CI is un-fused." }
