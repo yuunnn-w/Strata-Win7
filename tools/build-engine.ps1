@@ -181,8 +181,12 @@ if ($LASTEXITCODE -ne 0) { throw "strata-device build failed" }
 
 # Check the fatbin, not just the CMake cache: every requested native architecture must have a
 # cubin, and every virtual (or plain numeric) architecture must have PTX in the delivered exe.
-$elf = (& "$cuda\bin\cuobjdump.exe" --list-elf "$BuildDir\strata.exe" | Out-String)
-$ptx = (& "$cuda\bin\cuobjdump.exe" --list-ptx "$BuildDir\strata.exe" | Out-String)
+$cuobjdump = "$cuda\bin\cuobjdump.exe"
+if (-not (Test-Path $cuobjdump)) {
+    throw "cuobjdump.exe not found at $cuobjdump (the CUDA 'cuobjdump' component has to be installed beside nvcc)"
+}
+$elf = (& $cuobjdump --list-elf "$BuildDir\strata.exe" | Out-String)
+$ptx = (& $cuobjdump --list-ptx "$BuildDir\strata.exe" | Out-String)
 if ($LASTEXITCODE -ne 0) { throw "cuobjdump could not inspect $BuildDir\strata.exe" }
 foreach ($item in ($Arch -split ';')) {
     if ($item -notmatch '^(\d+)(-real|-virtual)?$') { continue }

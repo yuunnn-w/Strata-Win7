@@ -24,12 +24,12 @@ runs:
         if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found after install: $vcvars" }
         Remove-Item $exe -Force -ErrorAction SilentlyContinue
 
-    - name: Install CUDA 11.4.2 (nvcc, cudart, cublas)
+    - name: Install CUDA 11.4.2 (nvcc, cuobjdump, cudart, cublas)
       uses: Jimver/cuda-toolkit@v0.2.36
       with:
         cuda: '11.4.2'
         method: 'network'
-        sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev"]'
+        sub-packages: '["nvcc", "cuobjdump", "cudart", "cublas", "cublas_dev"]'
 
     - name: Show the installed toolchain and free disk
       shell: pwsh
