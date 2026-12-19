@@ -8,18 +8,22 @@
 
 自动触发只有两种情况：
 
+熔断状态就是一条标题为 `[CI] Upstream Strata changed; Win7 patches need rebase` 的 **open issue**
+（不需要任何 secret 或仓库变量，默认的 `GITHUB_TOKEN` 就能读写 issue）。
+
 1. **每周定时（`weekly.yml`，周一 03:17 UTC）检查上游。**
    - 上游最新 tag 与 `UPSTREAM.lock` 一致 → 只打印一条 notice，直接结束，**不构建、不测试、不发布**。
-   - 上游有新 tag → 报错退出；顺手用新 tag 试一下补丁系列还能不能应用（不改 `UPSTREAM.lock`），
-     把结论写进 issue，然后把仓库变量 `WIN7_CI_ENABLED` 设为 `false`（熔断）。构建 job 不运行。
+   - 上游有新 tag 且没有开着的熔断 issue → 报错退出；顺手用新 tag 试一下补丁系列还能不能应用
+     （不改 `UPSTREAM.lock`），把结论写进 issue 并把它打开。构建 job 不运行。
+   - 上游有新 tag 但熔断 issue 已经开着 → 只打印 notice 并正常结束（等修复推送，不重复报错）。
 2. **熔断后的修复推送（`resume.yml`，push 到 `main`）。**
-   只有 CI 处于熔断状态（`WIN7_CI_ENABLED == "false"`）**并且**这次推送改到了
+   只有熔断 issue 开着**并且**这次推送改到了
    `patches/`、`UPSTREAM.lock`、`tools/`、`assets/`、`.github/workflows/` 或 `shell/` 时，才跑完整流水线：
-   锁校验 → 构建 → Win7 审计 → 网页测试 → 打包 → 发布 release → 解除熔断。
+   锁校验 → 构建 → Win7 审计 → 网页测试 → 打包 → 发布 release → 关闭熔断 issue。
    其他 push（文档、网页、或者没动补丁的提交）什么都不触发。
 
-熔断期间每周定时会被 `guard` 跳过；如果修复推送后流水线仍然失败（比如补丁还是失效），
-熔断保持关闭，之后的推送只要不改上面那些路径就不会再触发。
+如果修复推送后流水线仍然失败（比如补丁还是失效），issue 保持打开；之后的推送只要不改上面那些路径
+就不会再触发，每周定时也不会重复报错。手动关掉 issue 等同于解除熔断。
 
 手动入口：`ci.yml` 的 `workflow_dispatch` 跑一次全量校验（不发布）；`weekly.yml` 的
 `workflow_dispatch` 勾选 `force` 可强制构建并发布；`resume.yml` 的 `workflow_dispatch` 无条件跑恢复流水线。
@@ -42,7 +46,7 @@
 
 ### weekly.yml（定时 + 手动）
 
-`guard`（熔断检查）→ `upstream`（上游比对与诊断）→ 只有 `build == true` 时才跑
+`upstream`（上游比对、熔断 issue 检查与诊断）→ 只有 `build == true` 时才跑
 `build-native`、`build-shell-win7`、`win7-audit`、`test-web`、`publish`（内容与 ci 相同，多一步
 “这个 pin 还没有 release 就发布一个”）。
 
@@ -53,16 +57,18 @@
 ### resume.yml（熔断后恢复）
 
 `gate` → `upstream`（锁必须与上游一致）→ `build-native`、`build-shell-win7`、`test-web` →
-`win7-audit` → `resume`（打包、`gh variable set WIN7_CI_ENABLED true`、发布 release、保留最近 4 个）。
+`win7-audit` → `resume`（打包、发布 release、保留最近 4 个、关闭熔断 issue）。
 
-`gate` 的判定逻辑：
+`gate` 的判定逻辑（`gh issue list` 查熔断 issue 是否开着）：
 
 ```bash
-workflow_dispatch                     -> run
-vars.WIN7_CI_ENABLED != "false"       -> skip（没熔断，普通 push 不触发）
-fused 且本次推送改了 patches/ UPSTREAM.lock tools/ assets/ .github/workflows/ shell/ -> run
-否则                                  -> skip
+workflow_dispatch                       -> run
+没有开着的熔断 issue                    -> skip（没熔断，普通 push 不触发）
+issue 开着且本次推送改了 patches/ UPSTREAM.lock tools/ assets/ .github/workflows/ shell/ -> run
+否则                                    -> skip
 ```
+
+`resume` 成功后关闭熔断 issue（评论里带上 run 链接）。
 
 ## 3. 版本与 release
 
@@ -110,11 +116,13 @@ Win7 兼容库（VC-LTL5、YY-Thunks）由 `.github/actions/win7-assets` 处理�
 
 ## 5. 权限与变量
 
-| 名称 | 类型 | 用途 |
+不需要配置任何 secret 或 repository variable，只用自动提供的 `GITHUB_TOKEN`：
+
+| job | 需要的权限 | 用途 |
 |---|---|---|
-| `WIN7_CI_ENABLED` | repository variable | 熔断开关；`false` 时 weekly 跳过、resume 只看修复推送 |
-| `CI_ADMIN_TOKEN` | secret（fine-grained PAT） | 写 Actions variables、开 issue |
-| `GITHUB_TOKEN` | 自动 | 检出、上传 artifact、创建 release |
+| `weekly` / `upstream` | `issues: write` | 查熔断 issue、漂移时开 issue |
+| `resume` / `gate` | `issues: read` | 查熔断 issue 是否开着 |
+| `resume` / `resume`、`weekly` / `publish` | `contents: write`（resume 另需 `issues: write`） | 创建 release、关闭熔断 issue |
 
 第三方二进制只从 `assets/win7/assets.lock` 里固定了 SHA256 的 URL 取；Python 工具依赖标准库。
 不在日志里打印 token。
@@ -123,8 +131,9 @@ Win7 兼容库（VC-LTL5、YY-Thunks）由 `.github/actions/win7-assets` 处理�
 
 | 失败 | 行为 |
 |---|---|
-| 周更发现上游新 tag | `upstream` 失败；`WIN7_CI_ENABLED=false`；开 issue（含补丁诊断结论）；不构建 |
-| 熔断后的修复推送里补丁仍不能应用 | resume 失败；熔断保持 `false`；不发布；后续不改补丁的推送被 `gate` 跳过 |
+| 周更发现上游新 tag（首次） | `upstream` 失败；打开熔断 issue（含补丁诊断结论）；不构建 |
+| 周更发现上游新 tag（issue 已开） | 正常结束（notice）；不构建、不重复报错 |
+| 熔断后的修复推送里补丁仍不能应用 | resume 失败；熔断 issue 保持打开；不发布；后续不改补丁的推送被 `gate` 跳过 |
 | 构建或测试失败 | 该次运行失败，不发布，不改变熔断状态 |
 | Win7 审计 findings > 0 | 失败，不发布 |
 | 发布失败 | 不删除旧 release |

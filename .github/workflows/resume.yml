@@ -1,9 +1,10 @@
 name: resume
 
-# Re-enables CI after a fuse (upstream drift or patch failure). A push to main triggers the
-# pipeline only when CI is fused AND the push touches something that can fix the patch series
-# (patches/, UPSTREAM.lock, tools/, assets/, the workflows or shell/). A push that does not fix
-# anything while CI is fused is ignored, so a broken pin does not re-run on every commit.
+# Un-fuses CI after an upstream drift. The fuse is the open issue titled
+# "[CI] Upstream Strata changed..." that weekly.yml opens. A push to main runs this pipeline
+# only while that issue is open AND the push touches something that can fix the patch series
+# (patches/, UPSTREAM.lock, tools/, assets/, the workflows or shell/); a push that fixes nothing
+# is ignored, so a broken pin does not re-run on every commit. On success the issue is closed.
 # workflow_dispatch runs it unconditionally.
 on:
   push:
@@ -17,6 +18,9 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
     steps:
@@ -25,6 +29,7 @@ jobs:
           fetch-depth: 0
       - id: decide
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BEFORE: ${{ github.event.before }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -32,9 +37,11 @@ jobs:
             echo "manual dispatch"
             exit 0
           fi
-          if [ "${{ vars.WIN7_CI_ENABLED }}" != "false" ]; then
+          open=$(gh issue list --state open --limit 100 --json title \
+            --jq '[.[] | select(.title | startswith("[CI] Upstream Strata changed"))] | length')
+          if [ "$open" = "0" ]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::CI is not fused; a push does not trigger the pipeline."
+            echo "::notice::CI is not fused (no open fuse issue); a push does not trigger the pipeline."
             exit 0
           fi
           base="$BEFORE"
@@ -171,6 +178,7 @@ jobs:
     runs-on: windows-2022
     permissions:
       contents: write
+      issues: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -184,11 +192,6 @@ jobs:
       - name: Package
         shell: pwsh
         run: ./tools/package.ps1 -EngineBuild build/engine -ShellExe build/shell/strata-server.exe -VisionExe build/vision/bin/strata-vision.exe -CudaBin build/cuda/bin -Out dist
-      - name: Re-enable CI
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.CI_ADMIN_TOKEN }}
-        run: gh variable set WIN7_CI_ENABLED --body true
       - name: Publish a release
         shell: pwsh
         env:
@@ -198,3 +201,11 @@ jobs:
           $tag = "v$version-win7.${{ github.run_number }}"
           gh release create $tag dist/*.zip --title "Strata $version (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86)" --generate-notes
           gh release list --limit 100 --json tagName,createdAt | ConvertFrom-Json | Sort-Object createdAt -Descending | Select-Object -Skip 4 | ForEach-Object { gh release delete $_.tagName --yes --cleanup-tag }
+      - name: Close the fuse issue
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $nums = gh issue list --state open --limit 100 --json number,title | ConvertFrom-Json |
+            Where-Object { $_.title -like '[CI] Upstream Strata changed*' } | ForEach-Object { $_.number }
+          foreach ($n in $nums) { gh issue close $n --comment "Patch update validated by run ${{ github.run_id }}; CI is un-fused." }

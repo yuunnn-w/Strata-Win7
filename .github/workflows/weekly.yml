@@ -2,9 +2,12 @@ name: weekly
 
 # Weekly upstream check. Nothing is built unless Strata has a newer tag than UPSTREAM.lock:
 #   - same tag            -> exits green, no build (the notice says so)
-#   - newer tag           -> reports the drift, diagnoses whether the patches still apply, fuses
-#                            CI (WIN7_CI_ENABLED=false) and opens an issue; the build jobs do not run
-#   - workflow_dispatch   -> force=true runs the full build and publishes a release for the pin
+#   - newer tag, first time -> reports the drift, diagnoses whether the patches still apply,
+#                              opens the fuse issue and fails; the build jobs do not run
+#   - newer tag, already reported -> notice, exits green (waiting for a patch update push)
+#   - workflow_dispatch force=true -> full build and release for the pinned version
+#
+# The fuse is the open issue titled "[CI] Upstream Strata changed..."; resume.yml closes it.
 on:
   schedule:
     - cron: '17 3 * * 1'
@@ -20,24 +23,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  guard:
-    runs-on: ubuntu-latest
-    outputs:
-      enabled: ${{ steps.check.outputs.enabled }}
-    steps:
-      - id: check
-        run: |
-          if [ "${{ vars.WIN7_CI_ENABLED }}" = "false" ]; then
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Win7 CI is fused (upstream drift or patch failure). Push a patch update to resume."
-          else
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          fi
-
   upstream:
-    needs: guard
-    if: needs.guard.outputs.enabled == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     outputs:
       build: ${{ steps.check.outputs.build }}
     steps:
@@ -46,6 +36,8 @@ jobs:
         with:
           python-version: '3.11'
       - id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
           python tools/upstream_check.py --lock UPSTREAM.lock --fail-on-drift
@@ -58,6 +50,19 @@ jobs:
               echo "build=false" >> "$GITHUB_OUTPUT"
               echo "::notice::Upstream matches UPSTREAM.lock; nothing to build."
             fi
+            exit 0
+          fi
+          if [ $code -ne 2 ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "::error::upstream_check failed with exit code $code (network or usage error, not a drift)"
+            exit $code
+          fi
+          # A drift: if the fuse issue is already open, stay quiet until a patch update is pushed.
+          open=$(gh issue list --state open --limit 100 --json title \
+            --jq '[.[] | select(.title | startswith("[CI] Upstream Strata changed"))] | length')
+          if [ "$open" != "0" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Upstream drift is already reported in the open fuse issue; waiting for a patch update push."
             exit 0
           fi
           echo "build=false" >> "$GITHUB_OUTPUT"
@@ -97,19 +102,18 @@ jobs:
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
           echo "::error::Upstream Strata released $tag ($sha). $verdict"
           exit 2
-      - name: Fuse CI and open an issue on drift
-        if: failure()
+      - name: Open the fuse issue on drift
+        if: failure() && steps.check.outputs.verdict != ''
         env:
-          GH_TOKEN: ${{ secrets.CI_ADMIN_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh variable set WIN7_CI_ENABLED --body false
           gh issue create \
             --title "[CI] Upstream Strata changed; Win7 patches need rebase" \
-            --body "UPSTREAM.lock no longer matches the latest upstream tag. ${{ steps.check.outputs.verdict }}. CI is fused until a patch update is pushed to main (see docs/CI.md)." || true
+            --body "UPSTREAM.lock no longer matches the latest upstream tag. ${{ steps.check.outputs.verdict }}. CI is fused until a patch update touching patches/ or UPSTREAM.lock is pushed to main (see docs/CI.md)."
 
   build-native:
-    needs: [guard, upstream]
-    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.build == 'true'
+    needs: upstream
+    if: needs.upstream.outputs.build == 'true'
     runs-on: windows-2022
     timeout-minutes: 150
     steps:
@@ -137,8 +141,8 @@ jobs:
           if-no-files-found: error
 
   build-shell-win7:
-    needs: [guard, upstream]
-    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.build == 'true'
+    needs: upstream
+    if: needs.upstream.outputs.build == 'true'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -158,8 +162,8 @@ jobs:
           if-no-files-found: error
 
   win7-audit:
-    needs: [guard, upstream, build-native, build-shell-win7]
-    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.build == 'true'
+    needs: [upstream, build-native, build-shell-win7]
+    if: needs.upstream.outputs.build == 'true'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -187,8 +191,8 @@ jobs:
           if-no-files-found: ignore
 
   test-web:
-    needs: [guard, upstream]
-    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.build == 'true'
+    needs: upstream
+    if: needs.upstream.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -216,8 +220,8 @@ jobs:
           node tools/web_smoke.js http://127.0.0.1:8099/
 
   publish:
-    needs: [guard, upstream, win7-audit, build-native, build-shell-win7, test-web]
-    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.build == 'true'
+    needs: [upstream, win7-audit, build-native, build-shell-win7, test-web]
+    if: needs.upstream.outputs.build == 'true'
     runs-on: windows-2022
     permissions:
       contents: write
