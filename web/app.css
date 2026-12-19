@@ -94,7 +94,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .chip .st-btn--icon { width: 22px; height: 22px; border-radius: 50%; }
 .chip .st-btn--icon .st-icon { width: 14px; height: 14px; }
 
-/* ---------------------------------------------------------------- chat, 0.2.1 polish
+/* ---------------------------------------------------------------- chat polish
    The conversation header, the sidebar's new-chat and search row, hover actions under a
    message, the empty state's suggestions, and the button that returns to the newest token. */
 .chat-main { position: relative; }

@@ -1268,8 +1268,8 @@ function samplingUntouched(s) {
 }
 let settings = {...DEFAULTS, ...store.get("sampling", {})};
 if (samplingUntouched(settings)) settings.temperature = DEFAULTS.temperature;
-// 0.2.1 turns the saved-chats list and the edit actions on for everyone once: they are the
-// baseline of this page now, and a reader who wants the single-chat page can still switch them off.
+// The saved-chats list and the edit actions are on by default: they are the baseline of this
+// page, and a reader who wants the single-chat page can still switch them off.
 const UI_REV = 4;
 if ((store.get("uiRev", 0) || 0) < 2) {
   settings.chatList = true;

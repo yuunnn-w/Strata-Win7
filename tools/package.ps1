@@ -34,6 +34,8 @@ Copy-Item "profiles\strata-*.toml" (Join-Path $stage "profiles")
 Copy-Item "strata.toml" $stage
 Copy-Item "start*.bat" $stage
 Copy-Item "web" $stage -Recurse
+# UPSTREAM.md is the maintainer's provenance/merge log for the page, not part of the shipped UI.
+Remove-Item (Join-Path $stage "web\UPSTREAM.md") -Force -ErrorAction SilentlyContinue
 Copy-Item "LICENSE" $stage
 Copy-Item "NOTICE" $stage
 Copy-Item "VERSION" $stage
