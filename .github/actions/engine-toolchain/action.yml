@@ -1,0 +1,40 @@
+name: engine-toolchain
+description: >-
+  Install the two things a hosted windows-2022 runner lacks for the engine build: CUDA 11.4.2
+  (the newest toolkit the Windows 7 474.11 driver supports) and the VS2019 build tools
+  (MSVC 14.29, the newest host compiler nvcc 11.4 accepts). CMake, Ninja and the Windows SDK
+  are already on the image.
+
+runs:
+  using: composite
+  steps:
+    - name: Install VS2019 Build Tools (MSVC 14.29)
+      shell: pwsh
+      run: |
+        $exe = Join-Path $env:RUNNER_TEMP 'vs_buildtools.exe'
+        Invoke-WebRequest -Uri 'https://aka.ms/vs/16/release/vs_buildtools.exe' -OutFile $exe -UseBasicParsing
+        $args = @(
+          '--quiet', '--wait', '--norestart', '--nocache',
+          '--add', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
+        )
+        $p = Start-Process -FilePath $exe -ArgumentList $args -PassThru -Wait
+        Write-Host "vs_buildtools exit code: $($p.ExitCode)"
+        if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "VS2019 Build Tools install failed ($($p.ExitCode))" }
+        $vcvars = 'C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
+        if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found after install: $vcvars" }
+        Remove-Item $exe -Force -ErrorAction SilentlyContinue
+
+    - name: Install CUDA 11.4.2 (nvcc, cudart, cublas)
+      uses: Jimver/cuda-toolkit@v0.2.36
+      with:
+        cuda: '11.4.2'
+        method: 'network'
+        sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev"]'
+
+    - name: Show the installed toolchain and free disk
+      shell: pwsh
+      run: |
+        $nvcc = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4\bin\nvcc.exe'
+        if (-not (Test-Path $nvcc)) { throw "CUDA 11.4.2 not found at $nvcc" }
+        & $nvcc --version | Select-Object -Last 2
+        Get-PSDrive C | Select-Object @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}} | Format-Table -AutoSize

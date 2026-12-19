@@ -1,6 +1,7 @@
 # Win7 二进制资产
 
-本目录存放 Win7 兼容所需的预编译库。二进制体积较大，不提交到 git；由 `tools/fetch-assets.ps1` 按 `assets.lock` 下载并校验 SHA256。
+本目录存放 Win7 兼容所需的预编译库。二进制体积较大，不提交到 git；
+运行 `tools/fetch-assets.ps1`（本地可加 `-Proxy http://127.0.0.1:7890`）会按 `assets.lock` 下载、校验 SHA256 并解压到位，CI 和构建脚本都靠它。
 
 ## 需要的文件
 

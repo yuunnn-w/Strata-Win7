@@ -11,6 +11,7 @@ Exit code 1 when a non-allowlisted Win8+ API is found.
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -54,19 +55,24 @@ ALLOW = {
 
 
 def find_dumpbin() -> str:
-    for base in (
-        os.environ.get("VCToolsInstallDir"),
-        r"C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Tools\MSVC\14.29.30133",
-    ):
-        if not base:
-            continue
-        p = Path(base) / "bin" / "Hostx64" / "x64" / "dumpbin.exe"
+    if os.environ.get("VCToolsInstallDir"):
+        p = Path(os.environ["VCToolsInstallDir"]) / "bin" / "Hostx64" / "x64" / "dumpbin.exe"
         if p.exists():
             return str(p)
+    # dumpbin reads import tables the same way for every toolset, so any installed VS will do.
+    for pattern in (
+        r"C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe",
+        r"C:\Program Files (x86)\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe",
+        r"C:\Program Files (x86)\Microsoft Visual Studio\2019\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe",
+        r"C:\Program Files\Microsoft Visual Studio\2019\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe",
+    ):
+        hits = sorted(glob.glob(pattern))
+        if hits:
+            return hits[-1]
     found = shutil.which("dumpbin")
     if found:
         return found
-    raise SystemExit("dumpbin not found; run inside a VS x64 environment")
+    raise SystemExit("dumpbin not found; run inside a VS x64 environment or install Visual Studio")
 
 
 def dump_imports(dumpbin: str, binary: Path) -> dict[str, list[str]]:

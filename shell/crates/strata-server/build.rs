@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `cl.exe` for the host: the one on PATH, or the one under a Visual Studio 2019 install.
+/// `cl.exe` for the host: the one on PATH, or the one under a Visual Studio 2019 or 2022 install.
+/// The Win7 shell builds on hosted runners (VS2022 image) as well as on the VS2019 build machine;
+/// this one C file (the combase thunk) compiles with either toolset.
 fn find_cl() -> Option<PathBuf> {
     if let Ok(cc) = std::env::var("CC")
         && Path::new(&cc).is_file()
@@ -24,6 +26,8 @@ fn find_cl() -> Option<PathBuf> {
     for root in [
         PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\2019"),
         PathBuf::from(r"C:\Program Files\Microsoft Visual Studio\2019"),
+        PathBuf::from(r"C:\Program Files\Microsoft Visual Studio\2022"),
+        PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\2022"),
     ] {
         for edition in edition {
             let msvc = root.join(edition).join("VC").join("Tools").join("MSVC");

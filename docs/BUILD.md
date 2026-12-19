@@ -9,13 +9,14 @@
 | Visual Studio | VS2019 Build Tools 16.11（MSVC 14.29.30133） | CUDA 11.4 不支持 VS2022 的编译器 |
 | Windows SDK | 10.0.19041 或 10.0.26100 | 只用头和导入库 |
 | CUDA | 11.4.2（V11.4.120） | 装在 `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4` |
-| CMake | 4.4.5 | 不要用 w64devkit 里的 CMake |
-| Ninja | 1.13.2，独立副本放在 `tools/ninja.exe` | 放在 w64devkit 旁边会让 CMake 推断出 MinGW 的 ld/windres |
+| CMake | 4.4.5；脚本找 `C:\Program Files\CMake\bin\cmake.exe`，没有时用 PATH 上的 cmake | 不要用 w64devkit 里的 CMake |
+| Ninja | 1.13.2；本地放独立副本 `tools/ninja.exe`，没有时用 PATH 上的 ninja | 放在 w64devkit 旁边会让 CMake 推断出 MinGW 的 ld/windres |
 | Rust（Win7 产物） | `nightly-2026-12-17` + `rust-src` | `-Z build-std` 需要完整组件，所以按日期固定 |
 | Rust（测试） | stable 1.100.1 | 单元测试与集成测试跑宿主目标 |
 | Python | 3.14 | 只跑工具脚本 |
 | Node | 26 | 只跑网页测试，不进发布包 |
-| VC-LTL5 / YY-Thunks | 5.3.1 / 1.2.3 | 按 `assets/win7/assets.lock` 下载校验 |
+| VC-LTL5 / YY-Thunks | 5.3.1 / 1.2.3 | 按 `assets/win7/assets.lock` 下载校验并解压：`tools\fetch-assets.ps1`（本地可加 `-Proxy http://127.0.0.1:7890`） |
+etch-assets.ps1`（本地可加 `-Proxy http://127.0.0.1:7890`） |
 
 ## 2. 取上游源码并打补丁
 
@@ -120,7 +121,7 @@ python tools/i18n_check.py          # 代码与 HTML 里出现的每个 tr()/dat
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| CMake 用了 `ld.exe` / `windres.exe` | 用了 w64devkit 的 CMake 或 ninja | 换官方 CMake，ninja 用 `tools/ninja.exe` |
+| CMake 用了 `ld.exe` / `windres.exe` | 用了 w64devkit 的 CMake 或 ninja | 换官方 CMake，ninja 用 `tools/ninja.exe` 或不在 w64devkit 旁边的那个 |
 | `Cannot find compiler 'cl.exe' in PATH` | vcvars 的输出被重定向到 nul，环境没导入 | 直接调用 `vcvars64.bat`，不要重定向 |
 | `Invalid character escape '\P'` | `-D` 参数里传了带反斜杠的 Windows 路径 | RC/MT 路径用正斜杠 |
 | `-std=c++20 is not defined` | nvcc 11.4 | `CMAKE_CUDA_STANDARD=17` |

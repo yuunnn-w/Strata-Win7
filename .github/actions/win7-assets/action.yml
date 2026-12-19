@@ -1,0 +1,17 @@
+name: win7-assets
+description: >-
+  Fetch and extract the pinned VC-LTL5 and YY-Thunks binaries (assets/win7/assets.lock) into
+  assets/win7. Cached by lock hash; tools/fetch-assets.ps1 skips files that are already there.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: |
+          assets/win7/vc-ltl
+          assets/win7/yy-thunks
+        key: win7-assets-${{ hashFiles('assets/win7/assets.lock') }}
+    - name: Fetch and verify the Win7 CRT assets
+      shell: pwsh
+      run: ./tools/fetch-assets.ps1

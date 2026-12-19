@@ -124,7 +124,19 @@ function Repair-Win7Link([string[]]$Outputs, [string[]]$AssetPaths) {
 # --- configure ---------------------------------------------------------------
 $compat = (Resolve-Path "$UpstreamDir\engine\include\strata\cuda\cuda11_compat.hpp").Path -replace '\\','/'
 $ninja = (Resolve-Path "tools\ninja.exe" -ErrorAction SilentlyContinue).Path
-if (-not $ninja) { throw "tools\ninja.exe not found. Put a standalone ninja.exe there (not next to w64devkit)." }
+if (-not $ninja) {
+    # CI runners carry ninja on PATH; a local checkout keeps a standalone copy in tools\ (not next to w64devkit).
+    $found = Get-Command ninja -ErrorAction SilentlyContinue
+    if ($found) { $ninja = $found.Source }
+}
+if (-not $ninja) { throw "ninja not found: put a standalone ninja.exe in tools\ or install ninja on PATH." }
+$cmake = "C:\Program Files\CMake\bin\cmake.exe"
+if (-not (Test-Path $cmake)) {
+    $found = Get-Command cmake -ErrorAction SilentlyContinue
+    if (-not $found) { throw "cmake not found (looked in C:\Program Files\CMake and on PATH)" }
+    $cmake = $found.Source
+}
+$jobs = [Math]::Max(1, [Math]::Min(12, [Environment]::ProcessorCount))
 $rc = "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/rc.exe"
 $mt = "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/mt.exe"
 if (-not (Test-Path $rc)) {
@@ -133,7 +145,7 @@ if (-not (Test-Path $rc)) {
     $mt = $rc -replace 'rc\.exe$', 'mt.exe'
 }
 
-& "C:\Program Files\CMake\bin\cmake.exe" @(
+& $cmake @(
     "-S", "$UpstreamDir\engine",
     "-B", $BuildDir,
     "-G", "Ninja",
@@ -162,9 +174,9 @@ if (-not (Test-Path $rc)) {
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
 
 Repair-Win7Link @("$BuildDir\strata.exe", "$BuildDir\strata-device.exe") @($vcLtlDir, $yyObj)
-& "C:\Program Files\CMake\bin\cmake.exe" --build $BuildDir --target strata -j 12
+& $cmake --build $BuildDir --target strata -j $jobs
 if ($LASTEXITCODE -ne 0) { throw "Engine build failed" }
-& "C:\Program Files\CMake\bin\cmake.exe" --build $BuildDir --target strata-device -j 8
+& $cmake --build $BuildDir --target strata-device -j $jobs
 if ($LASTEXITCODE -ne 0) { throw "strata-device build failed" }
 
 # Check the fatbin, not just the CMake cache: every requested native architecture must have a

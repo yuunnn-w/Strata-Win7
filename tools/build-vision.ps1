@@ -22,7 +22,19 @@ function Import-VcVars {
 }
 Import-VcVars
 
-$ninja = (Resolve-Path "tools\ninja.exe").Path
+$ninja = (Resolve-Path "tools\ninja.exe" -ErrorAction SilentlyContinue).Path
+if (-not $ninja) {
+    $found = Get-Command ninja -ErrorAction SilentlyContinue
+    if ($found) { $ninja = $found.Source }
+}
+if (-not $ninja) { throw "ninja not found: put a standalone ninja.exe in tools\ or install ninja on PATH." }
+$cmake = "C:\Program Files\CMake\bin\cmake.exe"
+if (-not (Test-Path $cmake)) {
+    $found = Get-Command cmake -ErrorAction SilentlyContinue
+    if (-not $found) { throw "cmake not found (looked in C:\Program Files\CMake and on PATH)" }
+    $cmake = $found.Source
+}
+$jobs = [Math]::Max(1, [Math]::Min(8, [Environment]::ProcessorCount))
 $rc = "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/rc.exe"
 $mt = "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/mt.exe"
 if (-not (Test-Path $rc)) {
@@ -41,7 +53,7 @@ if ((Test-Path $vcLtlDir) -and (Test-Path $yyObj)) {
     Write-Warning "assets/win7 is missing; building the vision reader with the modern CRT"
 }
 
-& "C:\Program Files\CMake\bin\cmake.exe" @(
+& $cmake @(
     "-S", "$UpstreamDir/terminal/tools/vision",
     "-B", $BuildDir,
     "-G", "Ninja",
@@ -83,6 +95,6 @@ function Repair-Win7Link([string[]]$Outputs, [string[]]$AssetPaths) {
 }
 
 Repair-Win7Link @("$BuildDir\bin\strata-vision.exe") @($vcLtlDir, $yyObj)
-& "C:\Program Files\CMake\bin\cmake.exe" --build $BuildDir --target strata-vision -j 8
+& $cmake --build $BuildDir --target strata-vision -j $jobs
 if ($LASTEXITCODE -ne 0) { throw "strata-vision build failed" }
 Write-Host "OK: $BuildDir\bin\strata-vision.exe"

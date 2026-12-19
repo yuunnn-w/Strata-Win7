@@ -1,9 +1,19 @@
 name: weekly
 
+# Weekly upstream check. Nothing is built unless Strata has a newer tag than UPSTREAM.lock:
+#   - same tag            -> exits green, no build (the notice says so)
+#   - newer tag           -> reports the drift, diagnoses whether the patches still apply, fuses
+#                            CI (WIN7_CI_ENABLED=false) and opens an issue; the build jobs do not run
+#   - workflow_dispatch   -> force=true runs the full build and publishes a release for the pin
 on:
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Build and publish even when UPSTREAM.lock already matches the latest tag'
+        type: boolean
+        default: false
 
 concurrency:
   group: weekly
@@ -19,7 +29,7 @@ jobs:
         run: |
           if [ "${{ vars.WIN7_CI_ENABLED }}" = "false" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Win7 CI is disabled; weekly build skipped."
+            echo "::notice::Win7 CI is fused (upstream drift or patch failure). Push a patch update to resume."
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
@@ -29,7 +39,7 @@ jobs:
     if: needs.guard.outputs.enabled == 'true'
     runs-on: ubuntu-latest
     outputs:
-      same: ${{ steps.check.outputs.same }}
+      build: ${{ steps.check.outputs.build }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,13 +51,53 @@ jobs:
           python tools/upstream_check.py --lock UPSTREAM.lock --fail-on-drift
           code=$?
           if [ $code -eq 0 ]; then
-            echo "same=true" >> "$GITHUB_OUTPUT"
+            if [ "${{ inputs.force }}" = "true" ]; then
+              echo "build=true" >> "$GITHUB_OUTPUT"
+              echo "Upstream matches UPSTREAM.lock; forced build requested."
+            else
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Upstream matches UPSTREAM.lock; nothing to build."
+            fi
             exit 0
           fi
-          echo "same=false" >> "$GITHUB_OUTPUT"
-          echo "::error::Upstream Strata changed; Win7 patches need a manual rebase."
-          exit $code
-      - name: Disable CI and open an issue on drift
+          echo "build=false" >> "$GITHUB_OUTPUT"
+          mkdir -p build
+          # Diagnose the new tag without touching UPSTREAM.lock: do the patches still apply?
+          python - <<'PY' > build/next-upstream.txt
+          import subprocess, sys, tomllib
+          sys.path.insert(0, "tools")
+          import upstream_check as u
+          lock = tomllib.load(open("UPSTREAM.lock", "rb"))
+          tags, _ = u.ls_remote(lock["repo"])
+          latest = max(tags, key=u.parse_semver)
+          out = subprocess.check_output(
+              ["git", "ls-remote", "--tags", lock["repo"], f"refs/tags/{latest}^{{}}"], text=True
+          ).split()
+          print(latest)
+          print(out[0] if out else "")
+          PY
+          tag=$(sed -n 1p build/next-upstream.txt)
+          sha=$(sed -n 2p build/next-upstream.txt)
+          python - "$tag" "$sha" <<'PY'
+          import re, sys
+          from pathlib import Path
+          tag, sha = sys.argv[1], sys.argv[2]
+          lock = Path("UPSTREAM.lock").read_text(encoding="utf-8")
+          lock = re.sub(r'(?m)^ref = ".*"$', f'ref = "{tag}"', lock)
+          lock = re.sub(r'(?m)^commit = ".*"$', f'commit = "{sha}"', lock)
+          Path("build/next.lock").write_text(lock, encoding="utf-8")
+          PY
+          python tools/patch_doctor.py --check --lock build/next.lock --workdir .upstream-next > build/patch-next.log 2>&1
+          rc=$?
+          if [ $rc -eq 0 ]; then
+            verdict="patches still apply to $tag: bump UPSTREAM.lock and push to resume"
+          else
+            verdict="patch series no longer applies to $tag: rebase needed ($(grep -m1 -E 'APPLY-CHECK|APPLY|MISSING|HEADER|GUARD' build/patch-next.log))"
+          fi
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          echo "::error::Upstream Strata released $tag ($sha). $verdict"
+          exit 2
+      - name: Fuse CI and open an issue on drift
         if: failure()
         env:
           GH_TOKEN: ${{ secrets.CI_ADMIN_TOKEN }}
@@ -55,75 +105,90 @@ jobs:
           gh variable set WIN7_CI_ENABLED --body false
           gh issue create \
             --title "[CI] Upstream Strata changed; Win7 patches need rebase" \
-            --body "UPSTREAM.lock no longer matches the latest upstream tag. Weekly CI is disabled until a local update is pushed. See docs/CI.md section 3." || true
+            --body "UPSTREAM.lock no longer matches the latest upstream tag. ${{ steps.check.outputs.verdict }}. CI is fused until a patch update is pushed to main (see docs/CI.md)." || true
 
-  build-engine:
+  build-native:
     needs: [guard, upstream]
-    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.same == 'true'
-    runs-on: [self-hosted, windows, cuda114]
+    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.build == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - run: powershell -ExecutionPolicy Bypass -File tools/build-engine.ps1 -Configuration Release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: weekly-engine
-          path: build/engine/strata.exe
-          if-no-files-found: error
-
-  build-vision:
-    needs: guard
-    if: needs.guard.outputs.enabled == 'true'
-    runs-on: [self-hosted, windows, cuda114]
-    steps:
-      - uses: actions/checkout@v4
+      - uses: ./.github/actions/engine-toolchain
+      - run: powershell -ExecutionPolicy Bypass -File tools/build-engine.ps1 -Configuration Release -BuildDir build/engine
       - run: powershell -ExecutionPolicy Bypass -File tools/build-vision.ps1
+      - name: Collect the CUDA runtime DLLs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path build/cuda/bin -Force | Out-Null
+          foreach ($d in 'cudart64_110.dll', 'cublas64_11.dll', 'cublasLt64_11.dll') {
+            Copy-Item (Join-Path $env:CUDA_PATH "bin\$d") "build/cuda/bin/$d"
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: weekly-vision
-          path: build/vision/bin/strata-vision.exe
+          name: weekly-native
+          path: |
+            build/engine/strata.exe
+            build/engine/strata-device.exe
+            build/vision/bin/strata-vision.exe
+            build/cuda/bin/cudart64_110.dll
+            build/cuda/bin/cublas64_11.dll
+            build/cuda/bin/cublasLt64_11.dll
           if-no-files-found: error
 
-  audit:
-    needs: [guard, build-engine, build-vision]
-    if: needs.guard.outputs.enabled == 'true'
-    runs-on: [self-hosted, windows, cuda114]
+  build-shell-win7:
+    needs: [guard, upstream]
+    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.build == 'true'
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/win7-assets
+      - uses: dtolnay/rust-toolchain@master
         with:
-          name: weekly-engine
-          path: build/engine
-      - uses: actions/download-artifact@v4
+          toolchain: nightly-2026-12-17
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: weekly-vision
-          path: build/vision/bin
-      - run: |
-          python tools/win7_audit.py --engine build/engine/strata.exe --out build/audit
-          python tools/win7_audit.py --engine build/vision/bin/strata-vision.exe --out build/audit-vision
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: weekly-audit
-          path: build/audit
-          if-no-files-found: ignore
-
-  build-shell:
-    needs: guard
-    if: needs.guard.outputs.enabled == 'true'
-    runs-on: [self-hosted, windows, cuda114]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Win7 shell (nightly, build-std, VC-LTL5 + YY-Thunks)
-        run: powershell -ExecutionPolicy Bypass -File tools/build-shell.ps1 -Win7
+          workspaces: shell
+      - run: powershell -ExecutionPolicy Bypass -File tools/build-shell.ps1 -Win7
       - uses: actions/upload-artifact@v4
         with:
           name: weekly-shell
           path: shell/target/x86_64-win7-windows-msvc/release/strata-server.exe
           if-no-files-found: error
 
+  win7-audit:
+    needs: [guard, upstream, build-native, build-shell-win7]
+    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.build == 'true'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/win7-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-native
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-shell
+          path: build/shell
+      - run: |
+          python tools/win7_audit.py --engine build/engine/strata.exe --cuda-bin build/cuda --out build/audit
+          python tools/win7_audit.py --engine build/vision/bin/strata-vision.exe --out build/audit-vision
+          python tools/win7_audit.py --engine build/shell/strata-server.exe --out build/audit-shell
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weekly-audit
+          path: |
+            build/audit
+            build/audit-vision
+            build/audit-shell
+          if-no-files-found: ignore
+
   test-web:
-    needs: guard
-    if: needs.guard.outputs.enabled == 'true'
+    needs: [guard, upstream]
+    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -140,7 +205,7 @@ jobs:
       - name: Check the page's Markdown renderer
         run: node tools/mdcheck.mjs
       - name: Check the Chinese catalog covers every key the page asks for
-        run: python tools/i18n_check.py
+        run: python3 tools/i18n_check.py
       - name: Serve and drive the page
         run: |
           (cd shell && ./target/release/strata-server --no-config --allow-no-tokenizer \
@@ -151,28 +216,26 @@ jobs:
           node tools/web_smoke.js http://127.0.0.1:8099/
 
   publish:
-    needs: [guard, audit, build-vision, build-shell, test-web]
-    if: needs.guard.outputs.enabled == 'true'
-    runs-on: [self-hosted, windows, cuda114]
+    needs: [guard, upstream, win7-audit, build-native, build-shell-win7, test-web]
+    if: needs.guard.outputs.enabled == 'true' && needs.upstream.outputs.build == 'true'
+    runs-on: windows-2022
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: weekly-engine
-          path: build/engine
+          name: weekly-native
+          path: build
       - uses: actions/download-artifact@v4
         with:
           name: weekly-shell
           path: build/shell
-      - uses: actions/download-artifact@v4
-        with:
-          name: weekly-vision
-          path: build/vision/bin
       - name: Package
-        run: powershell -ExecutionPolicy Bypass -File tools/package.ps1 -EngineBuild build/engine -ShellExe build/shell/strata-server.exe -VisionExe build/vision/bin/strata-vision.exe -Out dist
+        shell: pwsh
+        run: ./tools/package.ps1 -EngineBuild build/engine -ShellExe build/shell/strata-server.exe -VisionExe build/vision/bin/strata-vision.exe -CudaBin build/cuda/bin -Out dist
       - name: Publish (only if this pin has no release)
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

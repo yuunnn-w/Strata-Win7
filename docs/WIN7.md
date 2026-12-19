@@ -22,7 +22,8 @@
 | YY-Thunks | 1.2.3 |
 
 VC-LTL5 与 YY-Thunks 的下载 URL 和 SHA256 固定在 `assets/win7/assets.lock`，
-`tools/fetch-assets.ps1` 按它下载校验，构建脚本只认这份锁定文件。升级时两个版本号一起改，
+`tools/fetch-assets.ps1` 按它下载、校验 SHA256 并解压到 `assets/win7/`（已存在的文件会跳过），
+构建脚本和 CI 只认这份锁定文件。升级时两个版本号一起改，
 然后重链接三个 C++ 程序和 Rust 外壳（构建脚本会检测资产比产物新并强制重链接）。
 
 ## 3. 引擎与视觉（C++）

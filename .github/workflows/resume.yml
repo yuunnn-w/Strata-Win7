@@ -1,5 +1,10 @@
 name: resume
 
+# Re-enables CI after a fuse (upstream drift or patch failure). A push to main triggers the
+# pipeline only when CI is fused AND the push touches something that can fix the patch series
+# (patches/, UPSTREAM.lock, tools/, assets/, the workflows or shell/). A push that does not fix
+# anything while CI is fused is ignored, so a broken pin does not re-run on every commit.
+# workflow_dispatch runs it unconditionally.
 on:
   push:
     branches: [main]
@@ -10,7 +15,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: decide
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "manual dispatch"
+            exit 0
+          fi
+          if [ "${{ vars.WIN7_CI_ENABLED }}" != "false" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::CI is not fused; a push does not trigger the pipeline."
+            exit 0
+          fi
+          base="$BEFORE"
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then base="HEAD~1"; fi
+          changed=$(git diff --name-only "$base" "${{ github.sha }}" -- patches UPSTREAM.lock tools assets .github/workflows shell | head -5)
+          if [ -n "$changed" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "CI is fused and this push touches patch inputs:"
+            echo "$changed"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::CI is fused but this push does not touch patches/, UPSTREAM.lock, tools/, assets/, .github/workflows/ or shell/; nothing to do."
+          fi
+
   upstream:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,93 +61,136 @@ jobs:
       - name: Lock must match upstream
         run: python tools/upstream_check.py --lock UPSTREAM.lock --fail-on-drift
 
-  build-engine:
+  build-native:
     needs: upstream
-    runs-on: [self-hosted, windows, cuda114]
+    runs-on: windows-2022
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - run: .\tools\build-engine.ps1 -Configuration Release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: resume-engine
-          path: build/engine/strata.exe
-          if-no-files-found: error
-
-  build-vision:
-    needs: upstream
-    runs-on: [self-hosted, windows, cuda114]
-    steps:
-      - uses: actions/checkout@v4
-      - run: .\tools\build-vision.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: resume-vision
-          path: build/vision/bin/strata-vision.exe
-          if-no-files-found: error
-
-  audit:
-    needs: build-engine
-    runs-on: [self-hosted, windows, cuda114]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: resume-engine
-          path: build/engine
-      - uses: actions/download-artifact@v4
-        with:
-          name: resume-vision
-          path: build/vision/bin
-      - name: Audit imports and run YY.Depends.Analyzer
+      - uses: ./.github/actions/engine-toolchain
+      - run: powershell -ExecutionPolicy Bypass -File tools/build-engine.ps1 -Configuration Release -BuildDir build/engine
+      - run: powershell -ExecutionPolicy Bypass -File tools/build-vision.ps1
+      - name: Collect the CUDA runtime DLLs
+        shell: pwsh
         run: |
-          python tools/win7_audit.py --engine build/engine/strata.exe --out build/audit
-          python tools/win7_audit.py --engine build/vision/bin/strata-vision.exe --out build/audit-vision
+          New-Item -ItemType Directory -Path build/cuda/bin -Force | Out-Null
+          foreach ($d in 'cudart64_110.dll', 'cublas64_11.dll', 'cublasLt64_11.dll') {
+            Copy-Item (Join-Path $env:CUDA_PATH "bin\$d") "build/cuda/bin/$d"
+          }
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: resume-audit
-          path: build/audit
-          if-no-files-found: ignore
+          name: resume-native
+          path: |
+            build/engine/strata.exe
+            build/engine/strata-device.exe
+            build/vision/bin/strata-vision.exe
+            build/cuda/bin/cudart64_110.dll
+            build/cuda/bin/cublas64_11.dll
+            build/cuda/bin/cublasLt64_11.dll
+          if-no-files-found: error
 
-  build-shell:
+  build-shell-win7:
     needs: upstream
-    runs-on: [self-hosted, windows, cuda114]
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - name: Win7 shell (nightly, build-std, VC-LTL5 + YY-Thunks)
-        run: powershell -ExecutionPolicy Bypass -File tools/build-shell.ps1 -Win7
+      - uses: ./.github/actions/win7-assets
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-17
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shell
+      - run: powershell -ExecutionPolicy Bypass -File tools/build-shell.ps1 -Win7
       - uses: actions/upload-artifact@v4
         with:
           name: resume-shell
           path: shell/target/x86_64-win7-windows-msvc/release/strata-server.exe
           if-no-files-found: error
 
+  test-web:
+    needs: upstream
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shell
+      - name: Build the server
+        working-directory: shell
+        run: cargo build --release --locked
+      - name: Check the page's Markdown renderer
+        run: node tools/mdcheck.mjs
+      - name: Check the Chinese catalog covers every key the page asks for
+        run: python3 tools/i18n_check.py
+      - name: Serve and drive the page
+        run: |
+          (cd shell && ./target/release/strata-server --no-config --allow-no-tokenizer \
+            --web-dir ../web --port 8099 >/dev/null 2>&1 &)
+          sleep 2
+          npm i --no-save --silent playwright
+          npx playwright install --with-deps chromium
+          node tools/web_smoke.js http://127.0.0.1:8099/
+
+  win7-audit:
+    needs: [build-native, build-shell-win7]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/win7-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-native
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-shell
+          path: build/shell
+      - name: Audit imports and run YY.Depends.Analyzer
+        run: |
+          python tools/win7_audit.py --engine build/engine/strata.exe --cuda-bin build/cuda --out build/audit
+          python tools/win7_audit.py --engine build/vision/bin/strata-vision.exe --out build/audit-vision
+          python tools/win7_audit.py --engine build/shell/strata-server.exe --out build/audit-shell
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resume-audit
+          path: |
+            build/audit
+            build/audit-vision
+            build/audit-shell
+          if-no-files-found: ignore
+
   resume:
-    needs: [audit, build-vision, build-shell]
-    runs-on: [self-hosted, windows, cuda114]
+    needs: [win7-audit, build-native, build-shell-win7, test-web]
+    runs-on: windows-2022
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: resume-engine
-          path: build/engine
+          name: resume-native
+          path: build
       - uses: actions/download-artifact@v4
         with:
           name: resume-shell
           path: build/shell
-      - uses: actions/download-artifact@v4
-        with:
-          name: resume-vision
-          path: build/vision/bin
       - name: Package
-        run: .\tools\package.ps1 -EngineBuild build\engine -ShellExe build\shell\strata-server.exe -VisionExe build\vision\bin\strata-vision.exe -Out dist
-      - name: Re-enable weekly CI
+        shell: pwsh
+        run: ./tools/package.ps1 -EngineBuild build/engine -ShellExe build/shell/strata-server.exe -VisionExe build/vision/bin/strata-vision.exe -CudaBin build/cuda/bin -Out dist
+      - name: Re-enable CI
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.CI_ADMIN_TOKEN }}
         run: gh variable set WIN7_CI_ENABLED --body true
       - name: Publish a release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
