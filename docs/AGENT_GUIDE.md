@@ -8,8 +8,8 @@
 
 一个能在 Windows 7 SP1 x64 上跑的本地大模型推理服务：
 
-- 推理内核是上游开源项目 [Strata](https://github.com/Niko1221/Strata)（本包锁定 v0.2.34，
-  引擎 0.1.84）。本仓库用一组补丁让它能在 CUDA 11.4 + 驱动 474.11 + sm_75/sm_80/sm_86 上编译，
+- 推理内核是上游开源项目 [Strata](https://github.com/Niko1221/Strata)（本包锁定 v0.2.35，
+  引擎 0.1.85）。本仓库用一组补丁让它能在 CUDA 11.4 + 驱动 474.11 + sm_75/sm_80/sm_86 上编译，
   推理逻辑没有改动。
 - `strata-server.exe` 是外壳：OpenAI 兼容 API、对话页与监控页、托管引擎和图片编码器进程。
 - 模型固定为 Qwen4-35B-A3B：GSQ-RCO IQ3_S 权重 + Q8_0 的 PLE 表 + DFlash2 草稿模型 +
@@ -21,7 +21,7 @@
 
 ```text
 strata-server.exe        外壳：HTTP、网页、进程管理
-strata-engine.exe        推理引擎（Strata 0.1.84，GGUF 路线，sm_75/sm_80/sm_86）
+strata-engine.exe        推理引擎（Strata 0.1.85，GGUF 路线，sm_75/sm_80/sm_86）
 strata-vision.exe        图片编码器（CPU）
 strata-device.exe        列出显卡用
 cudart64_110.dll cublas64_11.dll cublasLt64_11.dll   CUDA 11.4 运行库，必须和 exe 同目录

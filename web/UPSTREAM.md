@@ -2,7 +2,7 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.34, commit `eb6613fa60b2cf8ce565bd240950988ff67baf22`). The page is served by our Rust
+v0.2.35, commit `1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2`). The page is served by our Rust
 server at `/` and `/monitor.html`, with its assets under `/web/`.
 
 The v0.2.34 Monitor fix (#10010) is merged: the "Experts in VRAM" bar shows the share of the
