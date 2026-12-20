@@ -4,6 +4,7 @@
 # 补丁文件必须是 LF：`git apply` 会把 CRLF 当成行尾多余空白，严格重放会失败。
 *.patch text eol=lf
 *.series text eol=lf
+patches/series text eol=lf
 
 # 源码与配置统一 LF，跨平台 diff 才稳定。
 *.rs text eol=lf
