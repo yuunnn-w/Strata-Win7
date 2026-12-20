@@ -11,6 +11,7 @@
 0004-dflash2-enable.patch
 0005-win7-cpu-sets.patch
 0006-q4lite-cuda11.patch
+0007-unbuffered-engine-stderr.patch
 ```
 
 ## 规则
@@ -28,8 +29,9 @@
 | 0002 | C++20 → C++17 | 已验证 | 模板 lambda、constexpr、range-for lambda |
 | 0003 | `movmatrix` 回退 | 已验证编译 | 运行时数值一致性待测 |
 | 0004 | DFlash2 编译修复 | 已验证编译 | 静态 lambda → 辅助函数；可选禁用 |
-| 0005 | Win7 CPU Sets 回退 | 已验证回退函数 | 动态加载 Win10 API；Win7 用可逆 group affinity；`STRATA_WIN7_CPU_AFFINITY=0` 关闭 |
+| 0005 | Win7 CPU Sets 回退 | 已验证（真机 Win7 反馈后加固） | 动态加载 Win10 API，并探测返回 `ERROR_NOT_SUPPORTED` 的桩；Win7 用可逆 group affinity，CPU Sets 被拒时也回退它；`STRATA_WIN7_CPU_AFFINITY=0` 关闭 |
 | 0006 | q4lite CUDA 11.4 / MSVC 19.29 | 已验证 | FP8 软件类型、`Sl` 提到命名空间、CMake 注入兼容头；graph 调用由 0001 覆盖 |
+| 0007 | 引擎 stderr 无缓冲 | 已验证 | MSVC 在 stderr 是管道时块缓冲，服务器读不到实时的 park/失败日志；与上游对 stdout 的 `_IONBF` 同一处理 |
 
 ## 已废弃 / 已合并
 

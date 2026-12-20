@@ -106,7 +106,7 @@ GGUF 引擎的路径：`strata-vision.exe` 用 `ENC` 逐图编码，输出 SVE1 
 - CRT 与 API 回退：引擎和视觉静态链接 CRT（`/MT`）并链接 VC-LTL5 与 YY-Thunks；
   Rust 侧用 `x86_64-win7-windows-msvc` 目标加 `-Z build-std`。
 
-`tools/win7_audit.py` 检查三个二进制的导入表，必须没有任何 Win8+ API 与 UCRT 符号。
+`tools/win7_audit.py` 检查四个程序（引擎、设备工具、视觉、服务器）的导入表，必须没有任何 Win8+ API 与 UCRT 符号。
 细节见 [WIN7.md](WIN7.md) 与 [PATCHING.md](PATCHING.md)。
 
 ## 8. 发布目录
