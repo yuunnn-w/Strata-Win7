@@ -142,7 +142,12 @@
   以及 `nvidia-smi dmon` 的 `rx` / `tx` MB/s）加上 sysinfo 的 CPU 与内存。
   读不到 GPU 时 `hardware_static.gpu_note` 说明原因，页面对应卡片显示 `—`。
 - `history`：与 `hardware` / `live` 同名键的时间序列，供页面画曲线。
-- `conversation_cache`：引擎的会话缓存（`enabled` / `slots` / `budget_mib`）与本次运行的复用统计。
+- `conversation_cache`：引擎的会话缓存。`enabled` / `slots` / `budget_mib` 来自引擎的 `INFO`；
+  `parked`（当前缓存会话数）、`bytes`（占用字节）、`parks` / `restores` / `evictions`、
+  `last_event` / `last_tokens` / `last_at` 与 `refused` / `refused_total` / `last_refused`
+  来自引擎日志里的 `conversation cache:` 行，引擎重启后重新计数。`requests` / `requests_reused` /
+  `reused_tokens` / `last_prompt` / `last_reused` 是服务器的请求统计。
+  `/metrics/prometheus` 同时输出 `strata:conversation_cache_{parked,parks_total,restores_total,evictions_total,refused_total}`。
 
 `GET /api/requests?limit=N` 返回 `{loaded, auto_load, requests:[…]}`，`?id=` 取单条。
 每条含 `id`、`path`、`model`、`state`、`started_at`、`wallclock_s`、`usage`、`timings`

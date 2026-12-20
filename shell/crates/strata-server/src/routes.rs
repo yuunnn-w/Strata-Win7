@@ -414,26 +414,30 @@ async fn metrics_body(state: &AppState) -> serde_json::Value {
     }
     let cc_mib = info_u64(&info, "conversation_cache_mib").unwrap_or(0);
     let cc_slots = info_u64(&info, "conversation_cache_slots").unwrap_or(0);
+    let cc = state.engine.conv_cache();
     let requests_reused = log.iter().filter(|r| r.cached_tokens > 0).count() as u64;
     let last = log.front();
     let conversation_cache = json!({
         "enabled": cc_mib > 0 && cc_slots > 0,
         "slots": cc_slots,
         "budget_mib": cc_mib,
-        "parked": 0,
-        "bytes": 0,
+        "parked": cc.parked,
+        "bytes": cc.bytes,
         "requests": m.requests_total,
         "requests_reused": requests_reused,
         "reused_tokens": m.cached_tokens,
         "prompt_tokens": m.prompt_tokens,
         "last_prompt": last.map(|r| r.prompt_tokens),
         "last_reused": last.map(|r| r.cached_tokens),
-        "last_event": null,
-        "last_at": last.map(|r| r.started),
-        "last_tokens": last.map(|r| r.prompt_tokens),
-        "parks": 0,
-        "restores": 0,
-        "evictions": 0,
+        "last_event": cc.last_event,
+        "last_at": cc.last_at,
+        "last_tokens": cc.last_tokens,
+        "parks": cc.parks,
+        "restores": cc.restores,
+        "evictions": cc.evictions,
+        "refused": cc.refused,
+        "refused_total": cc.refused_total,
+        "last_refused": cc.last_refused,
     });
     json!({
         "time": now_unix(),
@@ -488,6 +492,12 @@ async fn prometheus(State(state): State<Arc<AppState>>, headers: HeaderMap) -> a
     let m = metrics_snapshot(&state);
     let loaded = state.engine.state() == crate::engine::EngineState::Ready;
     let active = state.metrics.active.load(Ordering::Relaxed);
+    let cc = state.engine.conv_cache();
+    let refused: String = cc
+        .refused
+        .iter()
+        .map(|(reason, n)| format!("strata:conversation_cache_refused_total{{reason=\"{reason}\"}} {n}\n"))
+        .collect();
     let text = format!(
         "# HELP llamacpp:prompt_tokens_total Prompt tokens read
 # TYPE llamacpp:prompt_tokens_total counter
@@ -510,7 +520,21 @@ strata:requests_failed_total {}
 strata:cancelled_total {}
 # TYPE strata:model_loaded gauge
 strata:model_loaded {}
-",
+# HELP strata:conversation_cache_parked Conversations parked now
+# TYPE strata:conversation_cache_parked gauge
+strata:conversation_cache_parked {}
+# HELP strata:conversation_cache_parks_total Conversations parked
+# TYPE strata:conversation_cache_parks_total counter
+strata:conversation_cache_parks_total {}
+# HELP strata:conversation_cache_restores_total Parked conversations restored
+# TYPE strata:conversation_cache_restores_total counter
+strata:conversation_cache_restores_total {}
+# HELP strata:conversation_cache_evictions_total Parked conversations evicted
+# TYPE strata:conversation_cache_evictions_total counter
+strata:conversation_cache_evictions_total {}
+# HELP strata:conversation_cache_refused_total Conversations the cache did not park, by reason
+# TYPE strata:conversation_cache_refused_total counter
+{}",
         m.prompt_tokens,
         m.completion_tokens,
         m.prefill_tok_s,
@@ -521,6 +545,11 @@ strata:model_loaded {}
         m.requests_failed,
         m.cancelled,
         if loaded { 1 } else { 0 },
+        cc.parked,
+        cc.parks,
+        cc.restores,
+        cc.evictions,
+        refused,
     );
     (
         [(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],

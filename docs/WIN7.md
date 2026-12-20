@@ -33,7 +33,7 @@ VC-LTL5 与 YY-Thunks 的下载 URL 和 SHA256 固定在 `assets/win7/assets.loc
   `/LIBPATH:<assets/win7/vc-ltl/x64> /NODEFAULTLIB:kernel32.lib <YY_Thunks_for_Win7.obj> kernel32.lib`。
   顺序很重要，先解析到 `kernel32.lib` 的导入桩，Win8+ 的 API 就不会被绑死。
 - Win10 才有的 CPU Sets API 由补丁 `0005` 改成运行时解析加处理器组亲和性回退（见
-  [PATCHING.md](PATCHING.md)）。
+  [PATCHING.md](PATCHING.md)）；探测会识别返回 `ERROR_NOT_SUPPORTED` 的桩导出，选择失败也会回退。
 - 运行期依赖只剩：`KERNEL32`、`ADVAPI32`、`msvcrt`、`ole32`、`cudart64_110`、`cublas64_11`。
 
 ## 4. Rust 服务器
@@ -74,7 +74,7 @@ Ampere（RTX 30 / A 系列）用同一个二进制，不需要为 A4000 重编�
 ## 7. 怎么检查
 
 ```bash
-python tools/win7_audit.py --engine build/engine-v34-multi/strata.exe \
+python tools/win7_audit.py --engine build/engine-v35-multi/strata.exe \
     --cuda-bin "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4" --out build/audit
 ```
 
@@ -88,11 +88,21 @@ python tools/win7_audit.py --engine build/engine-v34-multi/strata.exe \
 `tools/win7_known_gaps.txt` 现在是空的，任何新的导入都会让 CI 失败。四个程序
 （引擎、设备工具、视觉、服务器）都要过这一关。
 
-## 8. 还没验证的
+## 8. 启动日志里的常见提示
+
+- `large pages refused ... VirtualAlloc error 1314; using 4 KB pages`：运行账户没有“锁定内存页”权限
+  （`SeLockMemoryPrivilege`，Windows 默认不授予）。引擎自动退回 4 KB 页，功能不受影响；要消除提示可在
+  `secpol.msc` → 本地策略 → 用户权限分配 → 锁定内存页 给运行账户授权后重启。
+- `strata aux cpus: not available on this system`：aux cpus 是 Linux 专有特性，Windows 上固定打印，
+  不影响运行。
+- `host CPU Set selection ...`：仅当系统导出了 CPU Sets API 但调用被拒绝时出现；补丁 0005 会退回
+  处理器组亲和性，正常时不会再出现。
+
+## 9. 还没验证的
 
 | 项目 | 状态 |
 |---|---|
-| Win7 SP1 真机启动与推理 | 未做；导入表与 API 分析已通过 |
+| Win7 SP1 真机启动与推理 | 已做真机验证：服务、推理与页面可启动 |
 | RTX A4000 16 GB、6 GB / 8 GB 显存档 | 未做，配置按预算推算 |
 | sm_75 / sm_80 实机 | 只有编译与 fatbin 内容验证 |
 | Win7 上的绝对性能 | 未测；可能低于 Win10 上的同一配置 |

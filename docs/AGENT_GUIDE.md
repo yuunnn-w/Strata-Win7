@@ -112,7 +112,7 @@ start-12g.bat
 | `kv_resident` | 每层常驻显存的 KV 位置数，其余在锁页内存里换入换出；0 表示全部驻留 |
 | `vram_reserve_mib` | 给系统和驱动预留的显存，自动专家缓存会按它收缩 |
 | `parallel` | 并发解码槽数。四档都是 1，见 §5 |
-| `spec` | 投机验证窗口：一轮最多验证多少草稿 token（2–16） |
+| `spec` | 投机验证窗口：一轮最多验证多少草稿 token（2–16）；启用草稿查找时引擎的实际窗口是它 +2，见 §6.2 |
 | `draft` | 投机类型：`dflash2` / `auto`（没有草稿模型时回退 prompt lookup） |
 | `draft_model` | DFlash2 草稿模型 pack |
 | `draft_tap` | 草稿模型读取特征的位置，Qwen4 必须是 `block-input` |
@@ -189,8 +189,10 @@ start-12g.bat
   均值），再按 `runs` 计分，返回逐次 `usage`、`decode_tok_s`、`prompt_ms`、`decode_ms` 和均值。
   默认 `runs = 2`、`max_output_tokens = 128`。短请求抖动大，比较时至少 3 次并看区间。
 - `get_system_status` / `get_recent_performance`：`vram_free_mib`、`expert_slots/experts`、
-  `expert_cache_mib`、`spec` 与 `mtp_max`（**生效的窗口看 `mtp_max`**，`INFO.spec` 是草稿上限）、
-  最近请求的速度。
+  `expert_cache_mib`、`spec` 与 `mtp_max`、最近请求的速度。
+  配置里的 `spec` 不等于引擎报告的值：开着 suffix / lookup 草稿时引擎会把验证窗口加宽 2，
+  所以 `INFO.spec` 是实际验证窗口（请求值 +2，最多 8），`mtp_max` 才是配置里请求的值。
+  例如 `spec = 4` 报告 `spec=6 mtp_max=4`；这不是改动没生效，不要为了抵消它再减一次。
 - 监控页与 `/metrics`：历史曲线、PCIe、功耗、显存、`live` 状态。
 
 ### 6.3 一次调参的标准动作
@@ -212,7 +214,7 @@ start-12g.bat
 | 解码慢，`vram_free_mib` 很小 | 加大 `vram_reserve_mib` 先把显存腾出来；或降 `spec`（每档约 86 MiB 验证缓冲） |
 | 长上下文（>64K）变慢 | 检查 `kv_resident` 是否太小，以及 `max_context` 是否真的需要那么大 |
 | 预填充慢 | `prefill` 保持 `auto`；手动加大会挤压专家缓存，往往更差 |
-| 想同时服务多个客户端 | 不要开 `parallel`，用 `conversation_cache_mib` / `conversation_spill_*` 复用会话 |
+| 想同时服务多个客户端 | 不要开 `parallel`，用 `conversation_cache_mib` / `conversation_spill_*` 复用会话；是否真的在复用，看监控页的“对话缓存”卡片或 `/metrics` 的 `conversation_cache.parks / restores / parked`（引擎重启后重新计数） |
 | 启动失败或被自动回退 | 降 `max_context` 或 `spec`；`kv` 保持 `int8`；`vram_reserve_mib` 调回默认 |
 | 不需要图片 | `vision.enabled = false` 且 `[engine] vision = false`（除非用户要求，默认别关） |
 

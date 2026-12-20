@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod api;
 pub mod config;
+pub mod conv_cache;
 pub mod engine;
 pub mod generation;
 pub mod generation_batch;

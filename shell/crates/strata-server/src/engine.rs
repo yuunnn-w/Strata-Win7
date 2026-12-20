@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::conv_cache::{ConvCacheStats, ConvCacheTracker};
 use strata_engine::{BatchHub, EngineClient, EngineConfig, EngineError};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -86,6 +87,8 @@ pub struct EngineSupervisor {
     /// `/load` and the first request must not race each other into two spawns.
     spawn: Arc<Mutex<()>>,
     parallel: std::sync::atomic::AtomicU32,
+    /// Park/restore counters parsed from the engine log of the current process.
+    conv_cache: ConvCacheTracker,
 }
 
 impl EngineSupervisor {
@@ -104,6 +107,7 @@ impl EngineSupervisor {
             generation: AtomicU64::new(0),
             spawn: Arc::new(Mutex::new(())),
             parallel: std::sync::atomic::AtomicU32::new(parallel.max(1)),
+            conv_cache: ConvCacheTracker::new(),
         })
     }
 
@@ -179,13 +183,15 @@ impl EngineSupervisor {
             ));
         }
         self.state.store(EngineState::Loading.as_u8(), Ordering::Relaxed);
-        match EngineClient::spawn(&self.current_cfg()).await {
+        let cfg = self.current_cfg();
+        match EngineClient::spawn(&cfg).await {
             Ok(client) => {
                 if let Some(v) = client.info().get("engine") {
                     *self.version.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
                 }
                 *self.info.lock().unwrap_or_else(|e| e.into_inner()) = client.info().clone();
-                self.generation.fetch_add(1, Ordering::Relaxed);
+                let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+                self.conv_cache.reset(generation, cfg.log_path.as_deref());
                 self.state.store(EngineState::Ready.as_u8(), Ordering::Relaxed);
                 guard.last_error = None;
                 guard.client = Some(client);
@@ -227,9 +233,10 @@ impl EngineSupervisor {
             ));
         }
         self.state.store(EngineState::Loading.as_u8(), Ordering::Relaxed);
+        let cfg = self.current_cfg();
         let client = match guard.client.take() {
             Some(client) => client,
-            None => match EngineClient::spawn(&self.current_cfg()).await {
+            None => match EngineClient::spawn(&cfg).await {
                 Ok(client) => client,
                 Err(e) => {
                     self.note_failure(&mut guard, &e);
@@ -238,7 +245,8 @@ impl EngineSupervisor {
             },
         };
         *self.info.lock().unwrap_or_else(|e| e.into_inner()) = client.info().clone();
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        self.conv_cache.reset(generation, cfg.log_path.as_deref());
         let hub = BatchHub::from_client(client, self.parallel());
         *self.version.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub.version.clone());
         guard.last_error = None;
@@ -359,5 +367,11 @@ impl EngineSupervisor {
     /// How many times the engine has started; the page uses it to drop a stale idle context gauge.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Relaxed)
+    }
+
+    /// Conversation-cache counters for the current engine process, parsed from its log.
+    pub fn conv_cache(&self) -> ConvCacheStats {
+        let path = self.current_cfg().log_path;
+        self.conv_cache.snapshot(self.generation(), path.as_deref())
     }
 }

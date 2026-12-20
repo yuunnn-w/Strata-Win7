@@ -83,6 +83,8 @@ nvcc 11.4 没有 C++20，另外它对 lambda 里引用函数作用域的 `conste
 才有的导出，静态导入会让 Win7 加载器在 `main` 之前就拒绝启动。补丁改成运行时
 `GetModuleHandle` + `GetProcAddress`，取不到就用 `GetThreadGroupAffinity` / `SetThreadGroupAffinity`
 （Vista 起就有）做可逆的处理器组亲和性绑定；Win10 以上走原来的 CPU Sets 路径，行为不变。
+可用性探测会实际调用一次 `GetThreadSelectedCpuSets`，导出存在但返回 `ERROR_NOT_SUPPORTED`
+的桩也按不可用处理；CPU Sets 选择被拒绝时同样退回处理器组亲和性，不会让宿主线程留在原地。
 `STRATA_WIN7_CPU_AFFINITY=0` 可以整体关掉。
 
 ### 0006-q4lite-cuda11

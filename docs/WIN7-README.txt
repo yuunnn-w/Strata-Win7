@@ -57,6 +57,11 @@ Notes
 - Engine stderr goes to logs/engine.log next to the executables; the sessions/
   folder holds the conversation spill and can be deleted when the server is down.
 - Keep cudart64_110.dll, cublas64_11.dll and cublasLt64_11.dll beside the exe.
+- A few start-up notes in logs/engine.log are harmless: "large pages refused
+  ... VirtualAlloc error 1314" means the account lacks the Lock pages in
+  memory privilege (grant it in secpol.msc to remove the note; the engine
+  falls back to 4 KB pages), and "strata aux cpus: not available on this
+  system" is a Linux-only feature.
 - SHA256SUMS lists every shipped file; check it with sha256sum -c SHA256SUMS.
   logs/ and the contents of sessions/ are runtime output and are not listed.
 
