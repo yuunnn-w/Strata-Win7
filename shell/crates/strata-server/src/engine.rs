@@ -371,7 +371,6 @@ impl EngineSupervisor {
 
     /// Conversation-cache counters for the current engine process, parsed from its log.
     pub fn conv_cache(&self) -> ConvCacheStats {
-        let path = self.current_cfg().log_path;
-        self.conv_cache.snapshot(self.generation(), path.as_deref())
+        self.conv_cache.snapshot(self.generation())
     }
 }

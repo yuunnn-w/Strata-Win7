@@ -34,6 +34,7 @@ pub struct ConvCacheStats {
 #[derive(Default)]
 struct TrackerState {
     generation: u64,
+    /// The log of the engine process being followed; only `reset` changes it.
     path: Option<PathBuf>,
     pos: u64,
     initialized: bool,
@@ -62,18 +63,19 @@ impl ConvCacheTracker {
         st.initialized = true;
     }
 
-    /// Parse the lines appended since the last snapshot and return the counters.
-    pub fn snapshot(&self, generation: u64, path: Option<&Path>) -> ConvCacheStats {
+    /// Parse the lines appended since the last snapshot and return the counters.  A generation
+    /// change means the engine process was replaced: its history starts at zero, at the end of
+    /// whatever its log holds by then.
+    pub fn snapshot(&self, generation: u64) -> ConvCacheStats {
         let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let want = path.map(Path::to_path_buf);
-        if !st.initialized || st.generation != generation || st.path != want {
+        if !st.initialized || st.generation != generation {
             st.generation = generation;
-            st.path = want;
-            st.pos = path.and_then(file_len).unwrap_or(0);
+            st.pos = st.path.as_deref().and_then(file_len).unwrap_or(0);
             st.stats = ConvCacheStats::default();
             st.initialized = true;
         }
-        if let Some(path) = path {
+        let path = st.path.clone();
+        if let Some(path) = path.as_deref() {
             read_new(path, &mut st);
         }
         st.stats.clone()
@@ -309,20 +311,20 @@ mod tests {
         std::fs::write(&path, "old line\n").unwrap();
         let tracker = ConvCacheTracker::new();
         tracker.reset(1, Some(&path));
-        assert_eq!(tracker.snapshot(1, Some(&path)).parks, 0);
+        assert_eq!(tracker.snapshot(1).parks, 0);
 
         let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(f, "{PARK}").unwrap();
-        let s = tracker.snapshot(1, Some(&path));
+        let s = tracker.snapshot(1);
         assert_eq!((s.parked, s.bytes, s.parks), (1, 1048576, 1));
 
         write!(f, "strata serve: conversation cache: parked 10 tokens in 1.0 ms; parked=2 bytes=2").unwrap();
-        assert_eq!(tracker.snapshot(1, Some(&path)).parked, 1, "a partial line is not parsed yet");
+        assert_eq!(tracker.snapshot(1).parked, 1, "a partial line is not parsed yet");
         writeln!(f, " evictions=5").unwrap();
-        let s = tracker.snapshot(1, Some(&path));
+        let s = tracker.snapshot(1);
         assert_eq!((s.parked, s.bytes, s.evictions, s.parks), (2, 2, 5, 2));
 
-        let s = tracker.snapshot(2, Some(&path));
+        let s = tracker.snapshot(2);
         assert_eq!((s.parked, s.parks), (0, 0), "a new engine generation starts from zero");
         let _ = std::fs::remove_file(&path);
     }
