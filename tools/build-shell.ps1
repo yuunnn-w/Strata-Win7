@@ -3,7 +3,7 @@ param(
     [switch]$Win7,
     [string]$Target = "x86_64-win7-windows-msvc",
     # A dated nightly with a complete rust-std: the rolling `nightly` is sometimes half-installed and fails build-std.
-    [string]$Toolchain = "nightly-2026-12-17"
+    [string]$Toolchain = "nightly-2026-12-20"
 )
 
 $ErrorActionPreference = "Stop"

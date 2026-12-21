@@ -169,10 +169,21 @@ if (-not (Test-Path $rc)) {
     "-DSTRATA_BUILD_TESTS=OFF",
     "-DSTRATA_NATIVE_EXPERTS=ON",
     "-DSTRATA_PORTABLE=ON",
+    # Every engine family and backend that is not the Qwen4-35B-A3B CUDA engine is named off here.
+    # Upstream adds a new family per release and sometimes moves a default; a build that only names the
+    # ones that existed at pin time silently starts compiling the newest one into our CUDA 11.4 binary.
     "-DSTRATA_BUILD_INKLING=OFF",
     "-DSTRATA_BUILD_INKLING2=OFF",
     "-DSTRATA_BUILD_HY4_FLASH=OFF",
     "-DSTRATA_BUILD_HY4=OFF",
+    "-DSTRATA_BUILD_LING32=OFF",
+    "-DSTRATA_BUILD_SPLIT=OFF",
+    "-DSTRATA_BUILD_NEMOCHONK=OFF",
+    "-DSTRATA_BUILD_NEMOCHONK_PACK=OFF",
+    "-DSTRATA_ENABLE_HIP=OFF",
+    "-DSTRATA_ENABLE_SYCL=OFF",
+    "-DSTRATA_HIP_GFX906=OFF",
+    "-DSTRATA_BW_Q4_BUILD=OFF",
     "-DCMAKE_EXE_LINKER_FLAGS=$win7Link"
 )
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }

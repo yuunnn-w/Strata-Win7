@@ -31,8 +31,8 @@ jobs:
     outputs:
       build: ${{ steps.check.outputs.build }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - id: check
@@ -117,7 +117,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/win7-assets
       - uses: ./.github/actions/engine-toolchain
       - run: powershell -ExecutionPolicy Bypass -File tools/build-engine.ps1 -Configuration Release -BuildDir build/engine -RequireWin7
@@ -129,7 +129,7 @@ jobs:
           foreach ($d in 'cudart64_110.dll', 'cublas64_11.dll', 'cublasLt64_11.dll') {
             Copy-Item (Join-Path $env:CUDA_PATH "bin\$d") "build/cuda/bin/$d"
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: weekly-native
           path: |
@@ -146,17 +146,17 @@ jobs:
     if: needs.upstream.outputs.build == 'true'
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/win7-assets
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2026-12-17
+          toolchain: nightly-2026-12-20
           components: rust-src
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: shell
       - run: powershell -ExecutionPolicy Bypass -File tools/build-shell.ps1 -Win7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: weekly-shell
           path: shell/target/x86_64-win7-windows-msvc/release/strata-server.exe
@@ -167,29 +167,32 @@ jobs:
     if: needs.upstream.outputs.build == 'true'
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/win7-assets
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: weekly-native
           path: build
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: weekly-shell
           path: build/shell
       - run: |
           python tools/win7_audit.py --engine build/engine/strata.exe --cuda-bin build/cuda --out build/audit
           if ($LASTEXITCODE -ne 0) { throw "win7 audit failed for the engine" }
+          python tools/win7_audit.py --engine build/engine/strata-device.exe --cuda-bin build/cuda --out build/audit-device
+          if ($LASTEXITCODE -ne 0) { throw "win7 audit failed for the device tool" }
           python tools/win7_audit.py --engine build/vision/bin/strata-vision.exe --out build/audit-vision
           if ($LASTEXITCODE -ne 0) { throw "win7 audit failed for the vision reader" }
           python tools/win7_audit.py --engine build/shell/strata-server.exe --out build/audit-shell
           if ($LASTEXITCODE -ne 0) { throw "win7 audit failed for the server" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: weekly-audit
           path: |
             build/audit
+            build/audit-device
             build/audit-vision
             build/audit-shell
           if-no-files-found: ignore
@@ -199,11 +202,11 @@ jobs:
     if: needs.upstream.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: shell
@@ -230,12 +233,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: weekly-native
           path: build
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: weekly-shell
           path: build/shell

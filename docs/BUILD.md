@@ -11,7 +11,7 @@
 | CUDA | 11.4.2（V11.4.120） | 装在 `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4` |
 | CMake | 4.4.5；脚本找 `C:\Program Files\CMake\bin\cmake.exe`，没有时用 PATH 上的 cmake | 不要用 w64devkit 里的 CMake |
 | Ninja | 1.13.2；本地放独立副本 `tools/ninja.exe`，没有时用 PATH 上的 ninja | 放在 w64devkit 旁边会让 CMake 推断出 MinGW 的 ld/windres |
-| Rust（Win7 产物） | `nightly-2026-12-17` + `rust-src` | `-Z build-std` 需要完整组件，所以按日期固定 |
+| Rust（Win7 产物） | `nightly-2026-12-20` + `rust-src` | `-Z build-std` 需要完整组件，所以按日期固定 |
 | Rust（测试） | stable 1.100.1 | 单元测试与集成测试跑宿主目标 |
 | Python | 3.14 | 只跑工具脚本 |
 | Node | 26 | 只跑网页测试，不进发布包 |
@@ -54,7 +54,7 @@ python tools/upstream_check.py --fail-on-drift   # lock 与上游最新 tag 是�
 | `-DCMAKE_CUDA_ARCHITECTURES=75-real;80-real;86-real;86-virtual` | 一个 fatbin 覆盖 Turing + Ampere，另带 sm_86 的 PTX。PowerShell 里分号列表必须加引号 |
 | `-DCMAKE_CUDA_FLAGS=--pre-include=<cuda11_compat.hpp>` | 给所有 CUDA 翻译单元注入 CUDA 12 API 的兼容声明 |
 | `-DSTRATA_PORTABLE=ON` | `/MT` 静态 CRT |
-| `-DSTRATA_BUILD_TESTS=OFF`、关掉 Inkling / Inkling2 / Hy4 / Hy4-Flash | 非目标形状，省编译时间也少一处补丁面 |
+| `-DSTRATA_BUILD_TESTS=OFF` 和关掉所有其它引擎家族 / 后端（Inkling、Hy4、Ling32、split、NemoChonk、HIP、SYCL、Blackwell 追加） | 非目标形状，省编译时间也少一处补丁面。这里把上游每一个家族开关都显式写下来：上游加新家族或改默认值时，不会悄悄把那几万行编进 CUDA 11.4 的产物里 |
 | `-DCMAKE_EXE_LINKER_FLAGS` | 指向 `assets/win7` 的 VC-LTL5 库与 YY_Thunks_for_Win7.obj |
 
 产物在 `build\engine\strata.exe`（发布包里改名 `strata-engine.exe`）和 `strata-device.exe`。
@@ -101,6 +101,31 @@ python tools/win7_audit.py --engine build/engine/strata.exe \
 包内容见 [ARCHITECTURE.md](ARCHITECTURE.md) 第 8 节；`SHA256SUMS` 在打包时生成，用
 `sha256sum -c SHA256SUMS` 校验。权重和 `mmproj-BF16.gguf` 不在包里，来源见 `MODEL.txt`。
 
+本机长期使用的交付目录（权重已经在里面）用同一个来源刷新：
+
+```bash
+python tools/sync_delivery.py --engine-build build/engine   # 默认写 ../交付包，--dry-run 只看会改什么
+sha256sum -c SHA256SUMS
+```
+
+它只重写与仓库 / 构建产物不一致的文件（四个 exe、CUDA DLL、`web/`、四个 profile、根 `strata.toml`、
+`start*.bat`、`VERSION`、`LICENSE` / `NOTICE`、`MODEL.txt` / `WIN7-README.txt` / `AGENT_GUIDE.md`、
+`sessions/README.txt`）和 `SHA256SUMS`；权重、`pack-trunk40/`、`logs/`、`sessions/` 里的运行产物一律不动。
+根 `strata.toml` 由 `profiles/strata-16g.toml` 去掉 `../` 生成，所以两处的参数不会走偏。
+
+**真机回归**（有目标显卡的机器上跑，每个发布轮的最后一步）：
+
+```bash
+.\strata-server.exe --config profiles\strata-12g.toml --port 8097      # 在交付目录里，另开一个终端
+python tools/smoke_test.py --base http://127.0.0.1:8097
+```
+
+`tools/smoke_test.py` 按顺序查这几件事，也就是历史上真出过问题的地方：`/props` 报出的版本与
+`VERSION` / `UPSTREAM.lock` 一致、模型加载、文本输出、长前缀复用、`/metrics` 的会话缓存计数、
+图片输入、解码速度，以及 apply / preview / rollback 往返 —— 回滚后配置文件必须与 apply 之前逐字节相同。
+每项打一行 `ok` 或 `FAIL`，全部通过返回 0；`--skip reuse,cache,image,benchmark,agent` 可以只跑快的部分，
+`--unload` 在结束时卸载模型。
+
 ## 8. 网页的离线测试
 
 ```bash
@@ -142,4 +167,5 @@ python tools/i18n_check.py          # 代码与 HTML 里出现的每个 tr()/dat
 5. 更新 `VERSION`、`shell/Cargo.toml`、`shell/crates/strata-server/src/lib.rs` 里的
    `UPSTREAM_VERSION`、`profiles/*.toml` 与 `strata.toml` 的头注释，以及文档里引用的版本号。
 6. 如果上游网页有值得合并的改动，按 [web/UPSTREAM.md](../web/UPSTREAM.md) 记录基线并合并。
-7. 在真机上跑一遍交付目录（加载、文本、图片、测速），重新生成 `SHA256SUMS`。
+7. `python tools/sync_delivery.py` 刷新交付目录，在真机上跑一遍 `python tools/smoke_test.py`（第 7 节），
+   全绿之后 `sha256sum -c SHA256SUMS` 校验一遍，清掉 `logs/`、`sessions/` 里的运行产物。

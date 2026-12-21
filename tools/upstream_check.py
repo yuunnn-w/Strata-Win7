@@ -17,10 +17,14 @@ from pathlib import Path
 
 
 def parse_semver(tag: str) -> tuple:
-    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", tag.strip())
+    """Order a tag by its numbers. Upstream labels a release v0.2.36 and the hotfix on top of it
+    v0.2.36.1, so the component count is not fixed - compare the whole dotted number list instead
+    of assuming three (a three-part parser ranks v0.2.36.1 below every release and the weekly job
+    then reports a drift that is really the version we already track)."""
+    m = re.match(r"^v?(\d+(?:\.\d+)*)(?:[-+].*)?$", tag.strip())
     if not m:
-        return (0, 0, 0)
-    return tuple(int(x) for x in m.groups())
+        return (0,)
+    return tuple(int(x) for x in m.group(1).split("."))
 
 
 def load_lock(path: Path) -> dict:

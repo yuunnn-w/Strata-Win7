@@ -2,22 +2,24 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.35, commit `1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2`). The page is served by our Rust
+v0.2.36.1, commit `5e99cab09deed62e2628d2b5a710dfe99cee9ab8`). The page is served by our Rust
 server at `/` and `/monitor.html`, with its assets under `/web/`.
 
-The v0.2.34 Monitor fix (#10010) is merged: the "Experts in VRAM" bar shows the share of the
-model's experts held in VRAM (`expert_slots / experts`) instead of the cache's share of the card's
-memory, falling back to the old formula only when the engine reports no expert count.
+`web/` is maintained here rather than copied at build time. Each upstream update is read as a diff
+of `terminal/serve/web/` between the baseline above and the new one, and a fix to a page we also
+maintain is carried over — each is named below with its upstream issue, so the two trees stay
+readable against each other:
 
-The v0.2.33 Qwen4 follow-up cache fix is merged into the maintained chat loop: a completed,
-unchanged, tool-free reply's reasoning is replayed for the same model and effort so the next
-prompt does not diverge from the resident cache. Replies from restored chats stay omitted because
-the replay map lives only in memory for the current session.
-
-The v0.2.30 upstream fixes are merged into the maintained pages: the one-token decode-rate guard
-on the Monitor cards (#8545), the About speculation row that no longer prints a count for a
-word-valued `spec` (#8052), the unreadable-picture turn returning to the composer with a toast
-(#8447, keyed on this server's `error.code = invalid_image`), and `.mq4/.mq5/.mqh` attachments.
+- Monitor: the "Experts in VRAM" bar shows the share of the model's experts held in VRAM
+  (`expert_slots / experts`) instead of the cache's share of the card's memory, falling back to the
+  old formula only when the engine reports no expert count (#10010).
+- Monitor: the decode-rate cards ignore a one-token sample (#8545).
+- About: the speculation row prints no count for a word-valued `spec` (#8052).
+- Chat: an unreadable picture turn returns to the composer with a toast, keyed on this server's
+  `error.code = invalid_image` (#8447); `.mq4/.mq5/.mqh` attachments are accepted.
+- Chat: a completed, unchanged, tool-free reply's reasoning is replayed for the same model and
+  effort, so the next prompt does not diverge from the resident cache. Replies from restored chats
+  stay omitted: the replay map lives only in memory for the current session.
 
 ## What Strata-Win7 changes
 

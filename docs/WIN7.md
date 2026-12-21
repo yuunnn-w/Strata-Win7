@@ -39,7 +39,7 @@ VC-LTL5 与 YY-Thunks 的下载 URL 和 SHA256 固定在 `assets/win7/assets.loc
 ## 4. Rust 服务器
 
 - 目标 `x86_64-win7-windows-msvc`，配 `-Z build-std=std,panic_abort`。工具链按日期固定
-  （`tools/build-shell.ps1` 的 `-Toolchain`，当前 `nightly-2026-12-17`）：滚动安装的 `nightly`
+  （`tools/build-shell.ps1` 的 `-Toolchain`，当前 `nightly-2026-12-20`）：滚动安装的 `nightly`
   有时组件不全，`build-std` 会失败，所以要用一个完整安装过的日期版本，升级时换日期并重新验证。
 - `build.rs` 在 `STRATA_WIN7_LTL=1` 时链接同一套 VC-LTL5 导入库和 YY-Thunks 桩；不设置时就是普通
   Windows 构建，方便日常开发。
@@ -74,7 +74,7 @@ Ampere（RTX 30 / A 系列）用同一个二进制，不需要为 A4000 重编�
 ## 7. 怎么检查
 
 ```bash
-python tools/win7_audit.py --engine build/engine-v35-multi/strata.exe \
+python tools/win7_audit.py --engine build/engine/strata.exe \
     --cuda-bin "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.4" --out build/audit
 ```
 

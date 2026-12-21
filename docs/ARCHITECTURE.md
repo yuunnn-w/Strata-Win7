@@ -119,12 +119,18 @@ strata-win7-<version>-x64/
 ├─ cudart64_110.dll  cublas64_11.dll  cublasLt64_11.dll
 ├─ web/                      对话页、监控页、离线资源
 ├─ profiles/strata-*.toml    四档显存配置
-├─ strata.toml               默认配置（16 GB 档，内容与 profiles/strata-16g.toml 一致）
+├─ strata.toml               默认配置（16 GB 档：参数与 profiles/strata-16g.toml 相同，只有路径不带 `../`）
 ├─ start.bat  start-{6g,8g,12g,16g}.bat
 ├─ MODEL.txt  WIN7-README.txt  AGENT_GUIDE.md
 ├─ LICENSE  NOTICE  VERSION  SHA256SUMS
-└─ logs/  sessions/          运行期生成，不在清单里，可以随时删
+├─ sessions/README.txt         落盘目录的说明；目录本身和里面的会话是运行期生成的
+└─ logs/                       引擎 stderr，运行期生成
 ```
+
+`SHA256SUMS` 覆盖上面每一项（除清单自身）；`logs/`、`sessions/` 里的会话、
+`profiles/.agent-backups/` 与 `*.last-good` 是运行期产物，不进清单，可以随时删。
+`tools/sync_delivery.py` 用同一批来源刷新本机长期使用的交付目录（权重已经在里面），
+只重写与仓库或构建产物不一致的文件，见 [BUILD.md](BUILD.md) 第 7 节。
 
 `web/UPSTREAM.md` 是给维护者看的网页来源与合并记录，只留在源码仓库，打包时会被去掉。
 权重和 `mmproj-BF16.gguf` 不分发，按 `MODEL.txt` 取。`-MetadataDir` 指向一个模型目录时，

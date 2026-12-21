@@ -6,7 +6,7 @@ description: >-
 runs:
   using: composite
   steps:
-    - uses: actions/cache@v4
+    - uses: actions/cache@v6
       with:
         path: |
           assets/win7/vc-ltl

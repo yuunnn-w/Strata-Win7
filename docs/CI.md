@@ -39,8 +39,8 @@
 | `tokenizer-golden` | ubuntu | 下载 Qwen4 的 tokenizer.json 与 chat template（13 MB，不含权重），生成 fixture GGUF，跑 15 组逐 token 对比 |
 | `build-shell` | windows-2022 | 宿主目标的 `cargo build --release --locked` |
 | `build-native` | windows-2022 | `win7-assets` → 装 VS2019 + CUDA 11.4.2 → `tools/build-engine.ps1 -RequireWin7` → `tools/build-vision.ps1 -RequireWin7` → 收集三个 CUDA 运行库 DLL，产出 `native-build` |
-| `build-shell-win7` | windows-2022 | `win7-assets` → `nightly-2026-12-17` → `tools/build-shell.ps1 -Win7`，产出 `shell-win7` |
-| `win7-audit` | windows-2022 | 对引擎、视觉、Win7 外壳逐个跑 `tools/win7_audit.py`（含 YY.Depends.Analyzer），每条的退出码都检查，findings 必须为 0 |
+| `build-shell-win7` | windows-2022 | `win7-assets` → `nightly-2026-12-20` → `tools/build-shell.ps1 -Win7`，产出 `shell-win7` |
+| `win7-audit` | windows-2022 | 对引擎、设备工具、视觉、Win7 外壳逐个跑 `tools/win7_audit.py`（含 YY.Depends.Analyzer），每条的退出码都检查，findings 必须为 0 |
 | `test-web` | ubuntu | `node tools/mdcheck.mjs`、`python3 tools/i18n_check.py`、起一个不带引擎的服务跑 `tools/web_smoke.js`（Playwright + chromium） |
 | `package` | windows-2022 | `tools/package.ps1` 产出 zip 与 `SHA256SUMS`（CUDA DLL 来自 `native-build` artifact） |
 
@@ -74,11 +74,11 @@ issue 开着且本次推送改了 patches/ UPSTREAM.lock tools/ assets/ .github/
 
 | 名称 | 含义 |
 |---|---|
-| `VERSION` | 外壳 + 补丁的版本，例如 `0.2.7` |
-| `UPSTREAM.lock.product_version` | 上游产品版本，例如 `0.2.35` |
-| `UPSTREAM.lock.engine_version` | 上游引擎版本，例如 `0.1.85` |
+| `VERSION` | 外壳 + 补丁的版本，例如 `0.2.8` |
+| `UPSTREAM.lock.product_version` | 上游产品版本，例如 `0.2.36.1` |
+| `UPSTREAM.lock.engine_version` | 上游引擎版本，例如 `0.1.88` |
 | release tag | `v<product_version>-win7.<run_number>` |
-| release 标题 | `Strata 0.2.35 (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86)` |
+| release 标题 | `Strata 0.2.36.1 (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86)` |
 
 release 的 notes 用 `gh release create --generate-notes`，不单独维护 notes 文档。
 发布内容是 `tools/package.ps1` 产出的 zip（不含权重）。只保留最近 4 个：
