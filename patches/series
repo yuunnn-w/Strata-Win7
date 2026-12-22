@@ -5,3 +5,4 @@
 0005-win7-cpu-sets.patch
 0006-q4lite-cuda11.patch
 0007-unbuffered-engine-stderr.patch
+0008-layer-major-stage-guard.patch

@@ -253,6 +253,7 @@ jobs:
           $version = (Select-String -Path UPSTREAM.lock -Pattern '^product_version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           $tag = "v$version-win7.${{ github.run_number }}"
           $exists = gh release list --limit 100 --json tagName | ConvertFrom-Json | ForEach-Object { $_.tagName } | Select-String -Pattern "^v$version-win7\." -Quiet
-          if ($exists) { Write-Host "A release for $version already exists; skipping."; exit 0 }
+          $force = '${{ inputs.force }}' -eq 'true'
+          if ($exists -and -not $force) { Write-Host "A release for $version already exists; skipping (pass force=true to publish a fresh build anyway)."; exit 0 }
           gh release create $tag dist/*.zip --title "Strata $version (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86) weekly" --generate-notes
           gh release list --limit 100 --json tagName,createdAt | ConvertFrom-Json | Sort-Object createdAt -Descending | Select-Object -Skip 4 | ForEach-Object { gh release delete $_.tagName --yes --cleanup-tag }

@@ -1,4 +1,4 @@
-# Strata-Win7 0.2.9 profile: 16GB VRAM production
+# Strata-Win7 0.2.10 profile: 16GB VRAM production
 # 权重/配置相对本文件目录解析；交付包内是 profiles/ 子目录，所以用 ../。
 [server]
 host = "127.0.0.1"
@@ -26,6 +26,7 @@ kv = "int8"
 kv_resident = 32768
 spec = 8
 parallel = 1
+cpu_experts = "auto"
 vram_reserve_mib = 700
 conversation_cache_mib = 8192
 conversation_cache_slots = 16
@@ -35,6 +36,8 @@ conversation_cache_park_gain = 256
 conversation_spill_mib = 32768
 conversation_spill_dir = "../sessions"
 conversation_spill_persist = true
+conversation_cache_min_free_mib = 4096
+conversation_spill_idle_s = 20
 prompt_cache = 6
 prompt_cache_every = 16384
 prompt_cache_tail = true
@@ -52,7 +55,7 @@ enabled = true
 exe = "../strata-vision.exe"
 mmproj = "../mmproj-BF16.gguf"
 gpu = false
-threads = 8
+threads = 12
 max_tokens = 300
 # 远程 http(s) 图片默认关闭（避免 SSRF）
 allow_remote = false

@@ -107,14 +107,15 @@ start-12g.bat
 | `ple_io` | `direct` 从 SSD 直读，不占内存（交付配置用这个）；`mmap` 映射进内存 |
 | `expert_profile` | 专家热度表，`expert_cache = "auto"` 需要它 |
 | `expert_cache` | 常驻显存的专家槽数（总共 10,240）。`auto` 按空闲显存决定，也可以写整数 |
-| `prefill` | 预填充分块大小（token），`auto` 或 512–16384 |
+| `prefill` | 预填充分块大小（token），`auto` 或 512–32768（引擎硬上限 65280，调参白名单收到 32768） |
 | `max_context` | 上下文窗口（token）。KV 和验证缓冲随它增大 |
-| `kv` | `int8`（默认，显存减半）或 `fp16`。上游也提供 `fp8`（本包编进去了），我们没实机验证，交付配置和调参工具仍用 `int8` |
+| `kv` | `int8`（默认）/ `fp16` / `fp8` / `q4_0` / `k8v4`。3060 实测 13K 全新提示预填充：`int8` 约 1,727 tok/s 最快，`q4_0` 约 1,530（-11%，多约 120 专家槽）、`k8v4` 约 1,433（-17%，多约 60 槽），`fp8` 只有约 1,187（-31%）且槽数不变 |
 | `kv_resident` | 每层常驻显存的 KV 位置数，其余在锁页内存里换入换出；0 表示全部驻留 |
-| `vram_reserve_mib` | 给系统和驱动预留的显存，自动专家缓存会按它收缩 |
+| `kv_grow` | 布尔开关：KV 显存按需增长。上游只在 `kv_resident = 0` 时采用它，配 `kv_resident = 32768` 时写了也不生效 |
+| `vram_reserve_mib` | 给系统和驱动预留的显存，自动专家缓存按它收缩。6g/8g 档故意不写它：不写才启用上游的小卡自适应（自动下调预留或给提示路径配小块缓冲），显式写数值会关掉这套逻辑 |
 | `parallel` | 并发解码槽数。四档都是 1，见 §5 |
-| `spec` | 投机验证窗口：一轮最多验证多少草稿 token（2–16）；启用草稿查找时引擎的实际窗口是它 +2，见 §6.2 |
-| `draft` | 投机类型：`dflash2` / `auto`（没有草稿模型时回退 prompt lookup） |
+| `spec` | 投机验证窗口：一轮最多验证多少草稿 token（2–16）；启用草稿查找时引擎报告窗口常是它 +2，见 §6.2。12/16 GB 档取 8，6/8 GB 小缓存档取 4 |
+| `draft` | 投机类型：`dflash2` / `auto` / `mtp`。Qwen4 原生 pack 只实测过 `dflash2`；`mtp` 要另配 MTP 目录；没有草稿模型时 `auto` 回退 prompt lookup |
 | `draft_model` | DFlash2 草稿模型 pack |
 | `draft_tap` | 草稿模型读取特征的位置，Qwen4 必须是 `block-input` |
 | `mtp_draft_vocab` | 草稿词表文件，缺了引擎拒绝启动 |
@@ -123,6 +124,7 @@ start-12g.bat
 | `conversation_cache_mib` | 多会话 KV 缓存的内存预算，0 表示只留上一轮 |
 | `conversation_cache_slots` | 缓存的会话槽数 |
 | `conversation_cache_min_tokens` | 短于此长度的会话不进缓存 |
+| `conversation_cache_min_free_mib` | 往内存放会话缓存前要求系统至少还剩这么多空闲物理内存（MiB），不够就先不缓存或落盘（默认 2560，四档统一写 4096） |
 | `conversation_cache_rewind_keep` | 回退到较早消息时保留的前缀 token 数 |
 | `conversation_cache_park_gain` | 换出/换入会话的收益阈值 |
 | `conversation_spill_mib` / `conversation_spill_dir` | 会话状态落盘的容量与目录（用落盘必须给目录） |
@@ -161,16 +163,32 @@ start-12g.bat
 | `max_context` | 262144 | 262144 | 262144 | 524288 |
 | `kv_resident` | 16384 | 32768 | 32768 | 32768 |
 | `parallel` | 1 | 1 | 1 | 1 |
-| DFlash2 | 关 | 关 | 开（`spec = 8`、`draft_conf = 0.35`） | 开（同） |
-| `vram_reserve_mib` | 512 | 700 | 700 | 700 |
+| DFlash2 | 开（`spec = 4`、`draft_conf = 0.35`） | 开（同 6 GB） | 开（`spec = 8`、`draft_conf = 0.35`） | 开（同 12 GB） |
+| `vram_reserve_mib` | 不写（自适应） | 不写（自适应） | 384 | 700 |
 | 会话缓存 | 2048 MiB / 4 槽 | 4096 / 8 | 4096 / 8 | 8192 / 16 |
 | 会话落盘 | 8 GiB | 16 GiB | 32 GiB | 32 GiB |
 | `prompt_cache` | 4 | 6 | 6 | 6 |
 | 需要的内存 | 24–32 GB | 24–32 GB | 32 GB | 32–64 GB |
 
-12 GB 是实测过的档（RTX 3060）：加载后空闲显存约 1,147 MiB，专家驻留 4,801 / 10,240，
-128-token 请求带预热后均值约 100–110 tok/s，代码类 prompt 能到 150 tok/s 以上。
-6 GB / 8 GB / 16 GB 没有实机数据，按显存预算推算，换到对应机器上要按 §6 重测一遍。
+四档都把 `cpu_experts = "auto"`、`conversation_spill_idle_s = 20`、`conversation_cache_min_free_mib = 4096` 显式写出，
+方便网页和调参 Agent 直接读到当前值（数值与上游默认一致）。
+
+12 GB 档在 RTX 3060 上实测（上游引擎 0.1.90，IQ3_S + Q8_0 PLE，`vram_reserve_mib = 384`）：
+专家驻留约 5,263 / 10,240（51.4%），加载后引擎侧报告空闲显存约 571 MiB；26K 全新提示 + 256 token 输出期间整卡最低剩余物理显存约 1,373 MiB。
+短请求 160 token 带预热的逐次解码均值
+约 124–128 tok/s（`reserve = 700` 基线为 116–121 tok/s，提升约 6–8%），代码型提示更高；13K 全新提示预填充约 1,720 tok/s。
+为什么 6g/8g 也开 DFlash2 且用 `spec = 4`：在 3060 上固定专家槽模拟小卡实测，8g 规模下开 DFlash2（`spec = 4`）
+在 1,055–1,372 槽时解码均值约 67.6–91.2 tok/s，而不开 DFlash2 即使在更多槽（1,372–1,688 槽）也只有约 39.1–57.7 tok/s；
+同一 1,372 槽下 `spec = 4`（88.0 tok/s）优于 `spec = 8`（69.1 tok/s）。6g 规模下（370–474 槽）开 DFlash2 约 62.9–69.9 tok/s，
+不开只有约 34.3 tok/s。窗口小验证开销小，草稿接受率依然很高。
+
+为什么 6g/8g 不写 `vram_reserve_mib`：上游源码对未显式传 `--vram-reserve-mib` 的情况有专门的小卡保护
+（专家槽不足以借出提示缓冲时自动把预留从 700 下调到最低 300 MiB，或按 1024/512/256 小块提示缓冲的实际字节数先留缓冲再分专家槽，
+并把借用保留槽数降到 16），手写 `vram_reserve_mib` 会让这套保护失效。layer-major 预填充在运行时也只会在
+`cudaMemGetInfo` 空闲显存减去安全余量内分配超块，用完即释放；小专家缓存长提示越界缺陷已由补丁 `0008` 修掉。
+
+6 GB / 8 GB / 16 GB 没有对应物理机：上述结论来自源码规则核对加 3060 固定槽位代理实测，换到目标机器上务必先按 §6.2 跑
+`run_benchmark` 和一次长提示复测；16g 的 `vram_reserve_mib` 取上游默认 700 未做压缩。若 6 GB 真机特别吃紧，可把 `max_context` 降到 131072。
 为什么 12 GB 不开 `parallel = 2`：每个槽要独占约 0.77 GiB 会话显存，专家驻留从 49% 掉到 36%，
 两条并发请求反而更慢（1.56 s 变 2.77 s）。
 
@@ -180,8 +198,9 @@ start-12g.bat
 
 1. 专家缓存命中率是第一因素。只有约一半专家能留在显存里，未命中的从内存或 SSD 读
    （监控页的 PCIe 流量就是这个）。显存越紧张，解码越慢。
-2. `spec` 决定投机窗口。12 GB 上实测 `spec = 8` 最好，`spec = 6` 慢约 5%，
-   `draft_conf` 0.35 综合最好、0.50 在代码类任务上更差。
+2. 投机解码对 12 GB 档贡献巨大：关掉 DFlash2（退回 lookup）实测均值只有约 73 tok/s，开 DFlash2 约 124–128 tok/s。
+   窗口与阈值在引擎 0.1.90 上复测：`spec = 8` 优于 `spec = 4`（约 124.5 对 119.1 tok/s），`draft_conf = 0.35` 优于 0.25 / 0.50
+   （后两者约 112.5 / 114.0 tok/s）。所以 12g/16g 保持 `spec = 8`、`draft_conf = 0.35`；6g/8g 专家槽少，用小窗口 `spec = 4` 更划算。
 3. `max_context` 或 `kv = fp16` 变大会挤掉专家缓存。
 4. `parallel > 1` 会摊薄专家缓存，单请求变慢；本项目所有档都用 1。
 5. `prefill` 大了吞吐高但显存峰值也高，`auto` 通常够。
@@ -215,30 +234,50 @@ start-12g.bat
 
 | 现象 | 先试 |
 |---|---|
-| 解码慢，`vram_free_mib` 很小 | 加大 `vram_reserve_mib` 先把显存腾出来；或降 `spec`（每档约 86 MiB 验证缓冲） |
+| 解码慢、专家槽少 | 先看是否有别的程序占显存，或把 `kv_resident` 调小腾槽；6g/8g 不要随手写死 `vram_reserve_mib`（会关掉小卡自适应）；也可降 `spec` 缩小验证窗口 |
 | 长上下文（>64K）变慢 | 检查 `kv_resident` 是否太小，以及 `max_context` 是否真的需要那么大 |
 | 预填充慢 | `prefill` 保持 `auto`；手动加大会挤压专家缓存，往往更差 |
 | 想同时服务多个客户端 | 不要开 `parallel`，用 `conversation_cache_mib` / `conversation_spill_*` 复用会话；是否真的在复用，看监控页的“对话缓存”卡片或 `/metrics` 的 `conversation_cache.parks / restores / parked`（引擎重启后重新计数） |
-| 启动失败或被自动回退 | 降 `max_context` 或 `spec`；`kv` 保持 `int8`；`vram_reserve_mib` 调回默认 |
+| 启动失败或被自动回退 | 降 `max_context` 或 `spec`；`kv` 保持 `int8`；6g/8g 删掉 `vram_reserve_mib` 恢复自适应，12g/16g 调回默认预留 |
 | 不需要图片 | `vision.enabled = false` 且 `[engine] vision = false`（除非用户要求，默认别关） |
 
 上游 0.2.37 给 sm_86（RTX 30 / A4000）和 sm_75（RTX 20 / Quadro RTX）加了一批默认打开的内核开关，例如 sm_86 的
 `STRATA_ATTN_PF`、`STRATA_MMVQ_IL_86Q`、`STRATA_UC_SWZ` 和显存 ≤13 GiB 卡上的 `STRATA_ADAPT_FETCH=2`，以及
 W8A8 预填充权重缓存（最多 3072 MiB，但只在空闲显存扣掉这部分后还剩 3 GiB 以上时才分配，小显存卡不会因此超用）。
 觉得升级后变慢或行为不对，可以在 `[engine.env]` 里设 `STRATA_DEFAULTS = "026"` 把这一组默认全部退回 0.2.6 的行为做对照，
-也可以用 `STRATA_PF_W8A8_CACHE = "0"` 单独关掉 W8A8 权重缓存。调参工具的白名单只改 `[engine]` 的普通键，改环境变量要在配置文件里手动改。
+也可以用 `STRATA_PF_W8A8_CACHE = "0"` 单独关掉 W8A8 权重缓存。
+调参 Agent 可以直接改上面 §6.5 列出的 10 个白名单环境变量（`engine.env.STRATA_*`，值必须是字符串），其余环境变量手动改配置文件。
+在 3060 12g（IQ3_S）上实测过把这套环境变量照搬进配置：`STRATA_PF_GEMM_W8A8=0` + `STRATA_RTX30_Q4=0` 会让 13K 预填充从约 1,727 掉到约 1,511 tok/s，
+只开三个 `STRATA_KQP_*` 会让解码均值从约 117 掉到 110 tok/s。所以默认四档不设这些覆盖，保持引擎默认。
 会话落盘文件带有引擎版本号：从旧版本引擎升上来后，`sessions/` 里旧版本写的会话不会复用（直接删掉旧文件即可）。
 
 
 ### 6.5 安全边界
 
-- 工具能改的键只有 17 项（完整列表见 `GET /api/agent/schema`）：
-  `engine` 的 `spec`、`draft_conf`、`draft`、`parallel`、`kv`、`kv_resident`、`max_context`、
-  `expert_cache`、`prefill`、`ple_io`、`vram_reserve_mib`、`conversation_cache_mib`、
-  `prompt_cache`、`vision`，以及 `vision` 的 `enabled`、`gpu`、`threads`。
-  模型路径、引擎程序、端口、密钥、网页目录都不在其中。
-- 范围限制：`kv` 只允许 `int8` / `fp16`，`parallel` 1–4，`spec` 2–16，
-  `max_context` 4096–1048576（256K 以上没有实机数据）。
+- 工具能改的键共 73 项，机器可读列表与每项中文说明、范围、默认值见 `GET /api/agent/schema`
+  （支持 `?q=关键词` 过滤查详细说明）。按用途分：
+  - 投机解码与草稿（17 项）：`spec`、`draft`、`draft_conf`、`draft_cap`、`draft_tap`、`draft_fallback`、
+    `draft_rule`、`draft_mtp_spec`、`draft_mtp_min_p`、`spec_min_p`、`mtp_max_t`、`mtp_hnorm`、
+    `suffix_draft`、`lookup_chain`、`lookup_chain_min`、`lookup_max_t`、`spec_long_ctx`。
+  - 并发、KV、上下文与显存（9 项）：`parallel`、`max_context`、`kv`、`kv_resident`、`kv_grow`、
+    `vram_reserve_mib`、`vram_elastic`、`vram_segment_mib`、`ram_keep_gib`。
+  - 专家缓存、内存与 CPU（13 项）：`expert_cache`、`ple_io`、`expert_cache_per_layer`、`pcie_frac`、
+    `cpu_experts`、`adapt_min_gain`、`adapt_swaps`、`adapt_every`、`adapt_async`、`pool_workers`、
+    `pool_tasks`、`pool_affinity`、`host_core`。
+  - 预填充（2 项）：`prefill`、`prefill_head_alias`。
+  - 会话缓存与落盘（17 项）：`conversation_cache_*`（`mib`/`slots`/`min_tokens`/`min_free_mib`/`park_gain`/
+    `rewind_keep`/`swap_block_mib`）、`conversation_spill_*`（`mib`/`persist`/`idle_s`）、
+    `session_min_free_mib`、`session_save_reclaim`、`prompt_cache`、`prompt_cache_every`、
+    `prompt_cache_tail`、`prompt_cache_spread`、`short_read`。
+  - 引擎环境变量（10 项，`engine.env.STRATA_*`）：`STRATA_ADAPT_FETCH`、`STRATA_PF_GEMM_W8A8`、
+    `STRATA_PF_W8A8_CACHE`、`STRATA_RTX30_Q4`、`STRATA_KQP_CUDA`、`STRATA_KQP_CUDA_EXACT`、
+    `STRATA_KQP_PARALLEL`、`STRATA_DEFAULTS`、`STRATA_ADAPT_PROMPT_WARM`、`STRATA_PF_ALIAS`。
+  - 视觉（5 项）：`engine.vision` 与 `vision` 的 `enabled`、`gpu`、`threads`、`max_tokens`。
+  模型路径、草稿/pack 路径、`extra_args`、引擎程序、`kind`、端口、密钥、网页目录都不在白名单里。
+- 取值注意：`engine.env.*` 的值**必须是字符串**（例如 `"0"`、`"1"`、`"026"`），传给整数会报类型错误；
+  `bool` 项 `true`/`false` 对应开关的开启/关闭。`kv` 允许 `int8` / `fp16` / `fp8` / `q4_0` / `k8v4`，`parallel` 1–4，`spec` 2–16，
+  `draft` 允许 `dflash2` / `auto` / `mtp`（`mtp` 需要额外配 `--mtp` 目录，DFlash2 档没配，别直接切），
+  `ple_io` 允许 `direct` / `mmap` / `ram` / `anon`（后三种会大量占内存，慎用）。
 - 新配置只有真的启动成功才写盘。原文件先备份到 `profiles/.agent-backups/`（毫秒时间戳，留最近 20 个），
   再用 temp+rename 原子写入；`*.last-good` 同样只在启动成功后更新。
 - 回退也用同一套流程：恢复**最近一次成功 apply 之前**的备份并重启。

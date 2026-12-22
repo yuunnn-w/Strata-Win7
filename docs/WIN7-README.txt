@@ -28,7 +28,7 @@ Quick start
      expert-profile.bin    expert-cache profile (40 layers x 256 experts)
      mmproj-BF16.gguf      image encoder weights (needed for picture input)
      qwen4-35b-a3b-dflash2.q4_0-selq4.pack, draft_vocab.bin
-                           the DFlash2 drafter, used on the 12 GB and 16 GB profiles
+                           the DFlash2 drafter, used on all four VRAM profiles
    All paths in strata.toml are relative to that file, so the folder can be
    moved as a whole.
 3. Pick the configuration for your card and run it:
@@ -47,8 +47,10 @@ Quick start
 
 Notes
 -----
-- Native (IQ) packs need engine arg --spec >= 2; the profiles use --spec 8 with
-  the DFlash2 drafter on 12 GB and 16 GB, and --spec 2 without it on 6/8 GB.
+- Native (IQ) packs need engine arg --spec >= 2; all four profiles enable the
+  DFlash2 drafter with --spec 8 on 12 GB / 16 GB and --spec 4 on 6 GB / 8 GB.
+  6g and 8g omit vram_reserve_mib on purpose so the engine's small-card auto
+  reserve sizing stays active (an explicit value turns it off).
 - Picture input needs both the engine flag --vision (no argument, already set)
   and the [vision] section pointing at strata-vision.exe + mmproj-BF16.gguf;
   both are on in every profile.

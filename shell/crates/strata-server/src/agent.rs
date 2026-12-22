@@ -2,7 +2,8 @@
 //! restart-with-rollback state machine and a small benchmark runner.
 //!
 //! Every tool is implemented here, in the server process: the page and any other local client
-//! only call the HTTP endpoints.  The whitelist never includes host/port/keys, model paths or
+//! only call the HTTP endpoints.  The whitelist (SCHEMA) covers engine/vision tuning knobs and a few
+//! string-valued `engine.env.STRATA_*` switches, and never includes host/port/keys, model paths or
 //! executable paths, so an agent can tune performance but cannot move the model or open the
 //! server up.  A new configuration is checked (READY + one token) before it is written, so the
 //! file on disk is always one that started; a failed attempt restarts the previous configuration.
@@ -49,139 +50,587 @@ pub struct SchemaEntry {
 
 pub static SCHEMA: &[SchemaEntry] = &[
     SchemaEntry {
-        section: "engine", key: "spec", brief: "投机验证窗口（越大越占显存）",
+        section: "engine", key: "spec", brief: "投机验证窗口",
         kind: ValueKind::Int { min: 2, max: 16 },
         unit: Some("token"), default: Some("8"),
-        zh: "投机解码窗口：每轮最多起验证的草稿 token 数。native pack 至少为 2；DFlash2 实测最佳为 8。窗口越大验证缓冲越占显存。",
-        en: "Speculative window: draft tokens verified per round (>=2 for native packs; 8 measured best with DFlash2; larger windows cost VRAM).",
-        note: Some("调大后若显存不足，重启会失败并自动回退。"),
+        zh: "投机解码验证窗口（请求值）。native pack 至少为 2；DFlash2 在 12G 实测 spec=8 最好，在 6G/8G 小专家缓存下 spec=4 反而比 8 快（窗口小、验证缓冲省显存）。开了 suffix / lookup 草稿时引擎报告的总窗口常比请求值宽 +2（mtp_max 保留请求值），判断是否生效看引擎信息，不要为了抵消它再改同一个值。窗口越大验证缓冲越占显存。",
+        en: "Speculative verify window (requested). Engine widens its reported window by +2 with suffix lookup drafts; check mtp_max and engine info rather than compensating.",
+        note: Some("改大后若显存不足，重启失败会自动回退。"),
     },
     SchemaEntry {
-        section: "engine", key: "draft_conf", brief: "DFlash2 草稿置信度阈值",
-        kind: ValueKind::Float { min: 0.05, max: 1.0 },
-        unit: None, default: Some("0.35"),
-        zh: "DFlash2 草稿置信度阈值：越低草稿越激进、接受率波动大；越高越保守。实测 0.35 综合最好。",
-        en: "DFlash2 draft confidence threshold: lower is more aggressive, higher more conservative; 0.35 measured best.",
-        note: None,
-    },
-    SchemaEntry {
-        section: "engine", key: "draft", brief: "投机类型（dflash2 或 auto）",
-        kind: ValueKind::Enum(&["dflash2", "auto"]),
+        section: "engine", key: "draft", brief: "投机类型",
+        kind: ValueKind::Enum(&["dflash2", "auto", "mtp"]),
         unit: None, default: Some("dflash2"),
-        zh: "投机解码类型。dflash2 使用独立草稿模型（需要 draft_model 与 mtp_draft_vocab 文件）；auto 在没有草稿模型时回退到 prompt lookup。",
-        en: "Drafting kind: dflash2 uses the draft model (needs draft_model and mtp_draft_vocab); auto falls back to prompt lookup.",
+        zh: "投机解码来源：dflash2 用独立草稿模型（需 draft_model 和 mtp_draft_vocab，交付档已配）；mtp 用 MTP 草稿层（需要 --mtp 运行时目录，DFlash2 档默认未配 --mtp，切过去大概率失败回退）；auto 在 serve 下让两种草稿器都就绪、按请求选择（更占显存，多出的 MTP 常驻约 0.9 GiB）。",
+        en: "Draft source: dflash2 (draft pack, configured), mtp (needs --mtp runtime dir, not configured in DFlash2 tiers), auto (keeps both current; costs ~0.9 GiB VRAM).",
+        note: Some("只有确知配了 --mtp 目录才切 mtp。"),
+    },
+    SchemaEntry {
+        section: "engine", key: "draft_conf", brief: "DFlash2 置信阈值",
+        kind: ValueKind::Float { min: 0.05_f64, max: 1.0_f64 },
+        unit: None, default: Some("0.35"),
+        zh: "DFlash2 草稿置信度阈值：越低草稿越激进（接受率波动大），越高越保守。实测 0.35 综合较好。",
+        en: "DFlash2 confidence threshold (0..1); lower is more aggressive.",
         note: None,
     },
     SchemaEntry {
-        section: "engine", key: "parallel", brief: "并发槽位数（单流为 1）",
+        section: "engine", key: "draft_cap", brief: "DFlash2 窗口上限",
+        kind: ValueKind::Int { min: 0, max: 32 },
+        unit: Some("token"), default: Some("0"),
+        zh: "DFlash2 允许的最宽验证窗口（0 = 按显卡型号自动取默认，如桌面 Blackwell 15 GiB+ 为 8，其他常见卡为该卡默认）。显存紧或窗口过宽吃命中率时可调小限制。",
+        en: "DFlash2 widest verify window cap (0 = engine default by card).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "draft_tap", brief: "草稿特征位置",
+        kind: ValueKind::Enum(&["block-input", "output"]),
+        unit: None, default: Some("block-input"),
+        zh: "草稿模型读取主模型隐藏特征的位置。Qwen4 必须是 block-input，不要改。",
+        en: "Draft feature tap point; Qwen4 must use block-input.",
+        note: Some("非必要不要改。"),
+    },
+    SchemaEntry {
+        section: "engine", key: "draft_fallback", brief: "DFlash2 失败回退",
+        kind: ValueKind::Enum(&["none", "mtp"]),
+        unit: None, default: Some("none"),
+        zh: "DFlash2 启动失败时怎么办：none 直接报错（不额外占显存），mtp 回退加载 MTP 草稿层（需要 --mtp 目录，且多占约 0.9 GiB 显存）。",
+        en: "What to do if DFlash2 fails to start: error out (none) or fall back to MTP (mtp).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "draft_rule", brief: "auto 草稿选择规则",
+        kind: ValueKind::Enum(&["df2", "mtp", "learn"]),
+        unit: None, default: None,
+        zh: "只在 draft = auto 时生效：请求没指定 draft 时用哪种草稿规则（df2 优先 DFlash2，mtp 优先 MTP，learn 按历史接受率学选择）。draft 为 dflash2 时本项无效。",
+        en: "When draft=auto, which drafter a request uses by default (df2, mtp, learn).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "draft_mtp_spec", brief: "auto 下 MTP 窗口",
+        kind: ValueKind::Int { min: 2, max: 16 },
+        unit: Some("token"), default: Some("4"),
+        zh: "draft = auto 时 MTP 草稿的默认窗口大小（请求没带 draft_mtp_spec 时）。只在 draft=auto 时生效。",
+        en: "MTP draft window used when draft=auto.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "draft_mtp_min_p", brief: "auto 下 MTP 置信度",
+        kind: ValueKind::Float { min: 0.0_f64, max: 1.0_f64 },
+        unit: None, default: Some("0.0"),
+        zh: "draft = auto 走 MTP 时的草稿概率阈值（0 表示不额外过滤）。只在 draft=auto 时生效。",
+        en: "MTP draft minimum probability when draft=auto.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "spec_min_p", brief: "MTP 扩窗概率阈值",
+        kind: ValueKind::Float { min: 0.0_f64, max: 1.0_f64 },
+        unit: None, default: Some("0"),
+        zh: "MTP 草稿每多猜一个词至少需要的把握概率（DFlash2 模式下草稿截断主要看 draft_conf）。引擎 struct 默认 0，上游 setup 常写 0.5。",
+        en: "MTP per-token draft probability threshold (struct default 0; setup often 0.5).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "mtp_max_t", brief: "MTP 窗口硬上限",
+        kind: ValueKind::Int { min: 0, max: 16 },
+        unit: Some("token"), default: Some("0"),
+        zh: "MTP 验证窗口的最大 token 数硬上限（0 = 不单独限制，跟随 --spec / 默认策略）。调小可省验证显存。",
+        en: "Hard cap on MTP verify window (0 = no separate cap).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "mtp_hnorm", brief: "MTP 隐状态归一化",
+        kind: ValueKind::Enum(&["pooled", "stream"]),
+        unit: None, default: Some("pooled"),
+        zh: "MTP 草稿层隐藏输入的 RMS norm 方式：pooled 把四个流合并算一次，stream 每个流各算一次（对应上游 MTP 图结构变体）。影响草稿分布，非测速排查别动。",
+        en: "MTP hidden-input norm grouping (pooled or stream).",
+        note: Some("改了可能影响接受率，非必要不动。"),
+    },
+    SchemaEntry {
+        section: "engine", key: "suffix_draft", brief: "后缀查找草稿窗口",
+        kind: ValueKind::Int { min: 0, max: 64 },
+        unit: Some("token"), default: Some("3"),
+        zh: "prompt-lookup：回看上下文末尾最多 N token 内找重复片段做草稿（0 = 关闭查找草稿、纯靠主草稿器）。写代码/重复性文本多时可试 4–8；默认 3。开启时引擎会把总验证窗口加宽（上限 8）。",
+        en: "Suffix prompt-lookup window (0 = off). Enabling it widens the engine's verify window up to 8.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "lookup_chain", brief: "lookup 链式追加数",
+        kind: ValueKind::Int { min: 0, max: 7 },
+        unit: Some("token"), default: Some("0"),
+        zh: "在 MTP 草稿后再追加的 prompt-lookup 草稿个数（0 = 关闭；引擎限制 0..7，总窗口最多 8）。重复性高的编辑/生成任务可试 2–4，收益看接受率。",
+        en: "Prompt-lookup drafts appended after MTP (0 = off, max 7, total window <=8).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "lookup_chain_min", brief: "lookup 最短匹配长",
+        kind: ValueKind::Int { min: 3, max: 64 },
+        unit: Some("token"), default: Some("3"),
+        zh: "lookup_chain 追加草稿前要求上下文里已找到的最短匹配 token 数（引擎下限 3）。提高可减少误命中。",
+        en: "Minimum context match length before lookup_chain extends a draft.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "lookup_max_t", brief: "lookup 窗口上限",
+        kind: ValueKind::Int { min: 0, max: 16 },
+        unit: Some("token"), default: None,
+        zh: "prompt-lookup 验证窗口的 token 上限（0 = 关闭 prompt-lookup；不设时引擎在单卡 8 行构建默认 12）。",
+        en: "Prompt-lookup window cap in tokens (0 = disable lookup).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "spec_long_ctx", brief: "长上下文草稿阈值",
+        kind: ValueKind::Int { min: 0, max: 1048576 },
+        unit: Some("token"), default: Some("0"),
+        zh: "提示长度超过这个 token 数后，每轮固定只验证 1 个草稿（0 = 关闭此策略）。超长上下文下宽验证窗口常不划算，可用它省算力。",
+        en: "Above this prompt length, speculate only 1 token per round (0 = off).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "parallel", brief: "并发槽位数",
         kind: ValueKind::Int { min: 1, max: 4 },
         unit: Some("槽"), default: Some("1"),
-        zh: "并发槽位数（引擎 --batch N）。每个槽都要一份会话显存，还会摊薄专家缓存；本项目四档配置均为单流（1）。",
-        en: "Concurrent slots (engine --batch N): each slot costs session VRAM and dilutes the expert cache; all four shipped profiles use 1.",
-        note: Some("大于 1 会降低单请求速度；大于 2 未实测。"),
+        zh: "并发槽位数（引擎 --batch N）。每个槽都要一份会话显存并摊薄专家缓存；交付四档都是单流（1）。多客户端同时请求时可试 2–4，但单请求速度通常会下降。",
+        en: "Concurrent slots (engine --batch N); each slot costs session VRAM and expert cache.",
+        note: Some("单流配置改成 >1 后若显存不足会自动回退。"),
     },
     SchemaEntry {
-        section: "engine", key: "kv", brief: "KV cache 精度",
-        kind: ValueKind::Enum(&["int8", "fp16"]),
-        unit: None, default: Some("int8"),
-        zh: "KV cache 精度。int8 对精度影响极小且省一半显存；fp16 最精确但显存翻倍。",
-        en: "KV cache precision: int8 is near-lossless and halves VRAM; fp16 is exact but twice as large.",
-        note: None,
-    },
-    SchemaEntry {
-        section: "engine", key: "kv_resident", brief: "每层驻留显存的 KV 位置数",
-        kind: ValueKind::Int { min: 0, max: 1048576 },
-        unit: Some("位置/层"), default: Some("32768"),
-        zh: "每层驻留在显存里的 KV 位置数，其余放内存。0 表示全部驻留显存。长上下文任务调大可降低换入换出开销，但占显存。",
-        en: "KV positions per layer kept in VRAM (the rest stays in RAM; 0 = all resident). Larger values cut swapping for long contexts but cost VRAM.",
-        note: None,
-    },
-    SchemaEntry {
-        section: "engine", key: "max_context", brief: "上下文窗口（token）",
+        section: "engine", key: "max_context", brief: "上下文窗口",
         kind: ValueKind::Int { min: 4096, max: 1048576 },
         unit: Some("token"), default: Some("262144"),
-        zh: "上下文窗口大小。KV 与部分验证缓冲随之增长；交付档位 16 GB 为 512K，其余为 256K；超过 512K 未在本项目实测过。",
-        en: "Context window: KV and some verify buffers scale with it; the shipped 16 GB profile uses 512K and the others 256K; beyond 512K is untested here.",
-        note: Some("长上下文 Agent 任务的显存预算主要看它、kv 与 kv_resident。"),
+        zh: "模型上下文窗口大小（token）。KV 与部分验证缓冲随它增长；交付档 16 GB 为 512K，其余 256K。用户自测可用 1M（建议配较小 kv_resident 与 kv int8）。",
+        en: "Model context window in tokens; KV and verify buffers scale with it.",
+        note: Some("超出 512K 本项目未全面实测。"),
     },
     SchemaEntry {
-        section: "engine", key: "expert_cache", brief: "VRAM 专家槽数（auto 或整数）",
-        kind: ValueKind::IntAuto { min: 0, max: 10240 },
-        unit: Some("专家槽"), default: Some("auto"),
-        zh: "驻留显存的专家槽数（共 10240 个专家）。auto 按剩余显存自动决定；命中率高时解码显著更快。",
-        en: "Expert slots resident in VRAM (of 10240 experts): auto sizes to free VRAM; a high hit rate is the main decode-speed factor.",
+        section: "engine", key: "kv", brief: "KV 精度",
+        kind: ValueKind::Enum(&["int8", "fp16", "fp8", "q4_0", "k8v4"]),
+        unit: None, default: Some("int8"),
+        zh: "KV cache 存储格式：int8（默认，本机实测预填充最快）；fp16（精确、显存翻倍）；fp8（E4M3，和 int8 同为 1 字节但实测 12 GB 档预填充慢约 30%）；q4_0（旋转 4-bit，省 KV 显存但实测预填充慢约 11%，四格式里省显存最多）；k8v4（K int8 + V q4_0，省一部分 KV 显存，预填充略慢）。四种格式在 3060 + IQ3_S 上均实测可启动，抽样回答正常。",
+        en: "KV cache format: int8, fp16, fp8 (E4M3), q4_0 (4-bit rotated, smaller, slightly lossier), k8v4 (int8 K + q4_0 V).",
+        note: Some("换格式后用 run_benchmark 对比 prefill 与 decode，并抽查输出。"),
+    },
+    SchemaEntry {
+        section: "engine", key: "kv_resident", brief: "KV 显存驻留数",
+        kind: ValueKind::Int { min: 0, max: 1048576 },
+        unit: Some("位置/层"), default: Some("0"),
+        zh: "每层常驻显存的 KV 位置数，超出部分留在锁页内存按需换入；0 = 全部驻留显存。长上下文想省显存给专家缓存时可调小（如 16384，引擎开启流式驻留后有下限约束，太小引擎可能自动上调）。",
+        en: "KV positions per layer kept in VRAM (0 = all in VRAM); smaller values free VRAM for experts on long contexts.",
         note: None,
     },
     SchemaEntry {
-        section: "engine", key: "prefill", brief: "预填充分块（auto 或整数）",
-        kind: ValueKind::IntAuto { min: 512, max: 16384 },
-        unit: Some("token"), default: Some("auto"),
-        zh: "预填充分块大小。大块吞吐高但显存峰值大；auto 由引擎选择。",
-        en: "Prefill chunk size: bigger chunks mean more throughput and more peak VRAM; auto lets the engine choose.",
-        note: None,
-    },
-    SchemaEntry {
-        section: "engine", key: "ple_io", brief: "PLE 表读取方式（direct 不占内存）",
-        kind: ValueKind::Enum(&["direct", "mmap"]),
-        unit: None, default: Some("direct"),
-        zh: "PLE 表读取方式。direct 直接从硬盘读、不占内存；mmap 会把表映射进内存（本表 21.76 GB）。",
-        en: "PLE table I/O: direct reads from disk and uses no RAM; mmap maps the 21.76 GB table into memory.",
-        note: None,
-    },
-    SchemaEntry {
-        section: "engine", key: "vram_reserve_mib", brief: "为系统预留的显存",
-        kind: ValueKind::Int { min: 0, max: 8192 },
-        unit: Some("MiB"), default: Some("700"),
-        zh: "启动时为系统与其他程序预留的显存。自动专家缓存会相应缩小；遇到显存不足可先调大它。",
-        en: "VRAM kept free for the system and other programs; the automatic expert cache shrinks accordingly. Raise it first when tight.",
-        note: None,
-    },
-    SchemaEntry {
-        section: "engine", key: "conversation_cache_mib", brief: "多会话 KV 缓存预算（主机内存）",
-        kind: ValueKind::Int { min: 0, max: 65536 },
-        unit: Some("MiB"), default: Some("4096"),
-        zh: "多会话 KV 缓存预算（主机内存）。0 表示只保留上一轮对话；多个 Agent 会话交替时调大可避免重读提示词。",
-        en: "RAM budget for keeping several conversations' KV: 0 keeps only the last turn; raise it when agents take turns so prompts are not re-read.",
-        note: None,
-    },
-    SchemaEntry {
-        section: "engine", key: "prompt_cache", brief: "保留的对话检查点份数",
-        kind: ValueKind::Int { min: 0, max: 64 },
-        unit: Some("份"), default: Some("6"),
-        zh: "保留的对话检查点份数（每份约百余 MiB 内存），影响重复前缀的复用率。",
-        en: "Conversation checkpoints kept in RAM (~100+ MiB each): more of them means better prefix reuse.",
-        note: None,
-    },
-    SchemaEntry {
-        section: "engine", key: "vision", brief: "引擎接受图片输入",
-        kind: ValueKind::Bool,
-        unit: None, default: Some("true"),
-        zh: "引擎接受图片输入（--vision 无参开关）。关闭后图片请求会被拒绝。",
-        en: "Lets the engine accept image input (the bare --vision flag); off rejects picture requests.",
-        note: None,
-    },
-    SchemaEntry {
-        section: "vision", key: "enabled", brief: "启用图片编码器（strata-vision）",
-        kind: ValueKind::Bool,
-        unit: None, default: Some("true"),
-        zh: "启用 strata-vision 图片编码器（mmproj）。与 engine.vision 同时开启时图片功能才完整。",
-        en: "Runs the strata-vision image encoder (mmproj); both this and engine.vision are needed for pictures.",
-        note: None,
-    },
-    SchemaEntry {
-        section: "vision", key: "gpu", brief: "图片编码器用 GPU",
+        section: "engine", key: "kv_grow", brief: "KV 按需增长显存",
         kind: ValueKind::Bool,
         unit: None, default: Some("false"),
-        zh: "图片编码器使用 GPU（默认 CPU，不占显存）。开启后编码更快，但 mmproj 会占用约 1 GB 显存。",
-        en: "Runs the image encoder on the GPU instead of the CPU: faster, but the mmproj takes about 1 GB of VRAM.",
+        zh: "KV 显存按需增长开关（--kv-grow）：请求用到多少 KV 才分配多少显存，其余先给专家缓存（要求单卡、已配 --expert-profile 且 kv_resident = 0 才生效——引擎源码要求 kv_resident <= 0）。本机 12g 实测（reserve=384）开它槽数 5398 vs 不开 5263，速度接近。",
+        en: "Allocate KV VRAM on demand instead of preallocating for max_context, leaving more VRAM for experts initially.",
         note: None,
     },
     SchemaEntry {
-        section: "vision", key: "threads", brief: "CPU 图片编码线程数",
+        section: "engine", key: "vram_reserve_mib", brief: "显存预留",
+        kind: ValueKind::Int { min: 0, max: 8192 },
+        unit: Some("MiB"), default: Some("700"),
+        zh: "为系统、桌面和其他程序预留的显存（MiB）。12G 实测写 384 最优（专家槽 5263、decode 快约 6–8%、26K 峰值仍余约 1.3 GB 物理显存）。6G/8G 小卡建议保持文件里不写这一项：不写时上游给默认 700 MiB 起步并启用小卡自适应（可自动降到 300 MiB 或按提示缓冲定价来保住可借用专家缓存），一旦显式写了数值就会关闭这套小卡自适应。",
+        en: "VRAM reserved for system/other programs; expert_cache auto shrinks accordingly.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "vram_elastic", brief: "弹性显存分段",
+        kind: ValueKind::Bool,
+        unit: None, default: Some("false"),
+        zh: "启用专家缓存分段管理（--vram-elastic），之后可以在运行中调用 /v1/vram 让引擎临时让出或收回显存段（给其他程序腾显存）。需要配合 vram_segment_mib。",
+        en: "Segmented expert cache for runtime VRAM borrow/release via /v1/vram.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "vram_segment_mib", brief: "弹性显存分段大小",
+        kind: ValueKind::Int { min: 128, max: 2048 },
+        unit: Some("MiB"), default: Some("512"),
+        zh: "vram_elastic 开启时专家缓存的分段粒度（MiB，默认 512）。段太小管理开销大，太大弹性差。",
+        en: "Segment size (MiB) when vram_elastic is on.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "ram_keep_gib", brief: "内存保留下限(GiB)",
+        kind: ValueKind::Float { min: 0.0_f64, max: 64.0_f64 },
+        unit: Some("GiB"), default: Some("0.0"),
+        zh: "给系统和其他程序至少保留的可用物理内存（GiB）。>0 时，若装载专家内存池后可用内存会跌破它，引擎会缩小池或改走文件读取。0 = 不额外设这条限制。",
+        en: "Minimum free RAM (GiB) to keep for the system; >0 shrinks the RAM expert arena to respect it.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "expert_cache", brief: "显存专家槽数",
+        kind: ValueKind::IntAuto { min: 0, max: 10240 },
+        unit: Some("专家槽"), default: Some("auto"),
+        zh: "驻留显存的专家槽数（共 10240 个专家，可写整数或 \"auto\" 按剩余显存自动决定）。命中率是解码速度的主要因素；调大专家槽会挤压 KV 和验证缓冲。",
+        en: "Expert slots resident in VRAM (integer or \"auto\"); hit rate drives decode speed.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "ple_io", brief: "PLE 表读取方式",
+        kind: ValueKind::Enum(&["direct", "mmap", "ram", "anon"]),
+        unit: None, default: Some("direct"),
+        zh: "PLE / n-gram 表（约 21.76 GB）的读取方式：direct 从 SSD 直读不占内存（生产推荐）；mmap 映射进文件缓存；ram 全部锁进物理内存；anon 读入可交换内存（比 ram 宽松但可能换页）。",
+        en: "PLE table I/O: direct (SSD direct, no RAM), mmap, ram (locked RAM), anon (swappable RAM).",
+        note: Some("表本身 21.76 GB：ram/anon/mmap 会大量占用内存，内存不够会导致系统变卡或启动失败回退。"),
+    },
+    SchemaEntry {
+        section: "engine", key: "expert_cache_per_layer", brief: "分层专家槽",
+        kind: ValueKind::Bool,
+        unit: None, default: Some("false"),
+        zh: "给每层独立分配专家槽（--expert-cache-per-layer）：避免靠前的层先来先占把全局槽位抢光（上游给出的例子中命中率明显改善）。原生 pack 上 N 仍是预算总量，分配方式变为按层分配。",
+        en: "Give each layer its own share of expert cache slots instead of first-come-first-served globally.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "pcie_frac", brief: "漏专家 PCIe 比例",
+        kind: ValueKind::Float { min: -1.0_f64, max: 1.0_f64 },
+        unit: None, default: None,
+        zh: "漏出显存的专家里走 PCIe 拷贝给 GPU 算的初始比例：0 = 尽量交给 CPU 算，1 = 全走 PCIe DMA，-1 = 用模型/后端默认起点（native pack 常为 0.55）。CPU 池在线自校准也会动态改它（--pcie-frac 显式设值后引擎以你的设定为基准）。",
+        en: "Fraction of missed experts fetched over PCIe vs computed on CPU (-1 = default start).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "cpu_experts", brief: "CPU 漏专家池",
+        kind: ValueKind::IntAuto { min: 0, max: 64 },
+        unit: None, default: Some("auto"),
+        zh: "专家不在显存时是否让 CPU 参与计算：\"auto\"（默认，实测 CPU 与 PCIe DMA 速度后自动调比例；专家 100% 驻留显存时不启任何线程）；0（或\"0\"不行，写整数 0）禁用 CPU 计算、纯 PCIe DMA；正整数 N 强制开 N 个 CPU 线程。",
+        en: "CPU miss-expert pool mode: \"auto\" (self-calibrating), 0 (PCIe DMA only), or positive worker count N.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "adapt_min_gain", brief: "专家换入最小收益",
+        kind: ValueKind::Float { min: 0.0_f64, max: 50.0_f64 },
+        unit: None, default: Some("1.5"),
+        zh: "自适应专家缓存换入一个专家要求的热度收益阈值（默认 1.5）。调高减少抖动换入，调低更积极换入。",
+        en: "Minimum decayed-count gain to promote an expert into VRAM cache.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "adapt_swaps", brief: "单次换入上限",
+        kind: ValueKind::Int { min: 1, max: 512 },
+        unit: Some("槽/次"), default: Some("96"),
+        zh: "每轮自适应最多交换多少个专家槽（默认 96）。调小减少单次拷贝抖动，调大追赶热点更快。",
+        en: "Maximum expert swaps per adaptation step.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "adapt_every", brief: "自适应间隔轮数",
+        kind: ValueKind::Int { min: 0, max: 1000 },
+        unit: Some("轮"), default: Some("4"),
+        zh: "每隔多少个解码轮做一次专家缓存自适应更新（默认 4）。0 = 固定缓存不更新。",
+        en: "Decode rounds between expert-cache adaptation updates (0 = fixed).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "adapt_async", brief: "异步专家交换",
+        kind: ValueKind::Int { min: 0, max: 1 },
+        unit: None, default: Some("0"),
+        zh: "自适应专家交换是否异步执行：1 = 强制异步重叠到窗口之间；0 = 交给引擎默认策略（写 0 后引擎自行决定是否异步）。非完全逐位一致运行。",
+        en: "Async expert swaps (1 = force async, 0 = engine decides).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "pool_workers", brief: "CPU 专家线程数",
+        kind: ValueKind::Int { min: 0, max: 64 },
+        unit: Some("线程"), default: Some("0"),
+        zh: "CPU 专家池工作线程数（0 = 自动，即除宿主循环核外的物理核数）。宿主 CPU 还要干别的活或线程数过多引起访存争抢时可手动调小。",
+        en: "CPU expert pool worker threads (0 = auto: physical cores minus host loop core).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "pool_tasks", brief: "CPU 池批量任务数",
+        kind: ValueKind::Int { min: 0, max: 512 },
+        unit: None, default: Some("0"),
+        zh: "CPU 专家池每个 GEMM 阶段的批量任务块数（0 = 自动约 3×线程数，上限见引擎）。一般保持 0。",
+        en: "Batched task count per CPU expert phase (0 = auto).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "pool_affinity", brief: "CPU 池绑核策略",
+        kind: ValueKind::Enum(&["all", "auto", "p-cores", "measure"]),
+        unit: None, default: Some("all"),
+        zh: "CPU 专家池线程绑核方式：all（每物理核一个，默认）、auto（混合架构优先 P 核）、p-cores（只绑 P 核及其超线程）、measure（在本机实测 all 与 p-cores 后选快的，启动多花约一秒）。",
+        en: "CPU pool affinity mode (all, auto, p-cores, measure).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "host_core", brief: "宿主线程绑核",
+        kind: ValueKind::Enum(&["first", "last", "sibling"]),
+        unit: None, default: Some("first"),
+        zh: "宿主解码循环线程放在哪里：first（第一个物理核，默认）、last（最后一个物理核，避开 GPU 中断常用核）、sibling（第一个核的超线程兄弟）。混合架构 CPU 上引擎可能自动忽略部分设置。",
+        en: "Host loop thread core placement (first, last, sibling).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "prefill", brief: "预填充分块",
+        kind: ValueKind::IntAuto { min: 512, max: 32768 },
+        unit: Some("token"), default: Some("auto"),
+        zh: "提示词预填充的分块 token 数（\"auto\" 或整数）。auto 上限默认 8192；写整数（如 8192）固定分块。大块预填充吞吐高但显存峰值大、会挤占专家缓存。",
+        en: "Prefill chunk size in tokens (\"auto\" or integer); larger chunks cost peak VRAM.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "prefill_head_alias", brief: "读前卸载输出头",
+        kind: ValueKind::Bool,
+        unit: None, default: Some("false"),
+        zh: "预填充新提示词时暂时卸载 native 输出头（LM head）腾显存，读完再装回（--prefill-head-alias）。长提示预填经常出现峰值显存不够时可开启，代价是每次读前多一步卸载/装载。",
+        en: "Unload the output head during fresh prompt prefill to lower peak VRAM.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "conversation_cache_mib", brief: "会话缓存内存(MiB)",
+        kind: ValueKind::Int { min: 0, max: 65536 },
+        unit: Some("MiB"), default: Some("4096"),
+        zh: "多会话 KV 缓存的主机内存预算（MiB）。0 表示只保留当前会话；多个 Agent 会话交替时调大能直接命中 parked 会话省去重读。调太大会挤占系统物理内存。",
+        en: "Host RAM budget for parking multiple conversations' KV (0 = keep only current).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "conversation_cache_slots", brief: "会话缓存槽数",
+        kind: ValueKind::Int { min: 1, max: 64 },
+        unit: Some("槽"), default: Some("8"),
+        zh: "内存里最多停放多少段已缓存会话（槽数）。多 Agent 轮流对话建议与 conversation_cache_mib 一起考虑。",
+        en: "Maximum parked conversations in RAM.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "conversation_cache_min_tokens", brief: "最小缓存长度",
+        kind: ValueKind::Int { min: 0, max: 65536 },
+        unit: Some("token"), default: Some("2048"),
+        zh: "短于这个 token 数的会话不做 park 缓存（避免短杂问挤掉长会话的槽位）。我们四档设为 2048，日志 refused.short 计数就是它拒绝的。",
+        en: "Conversations shorter than this many tokens are not parked.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "conversation_cache_min_free_mib", brief: "缓存内存安全线",
+        kind: ValueKind::Int { min: 0, max: 32768 },
+        unit: Some("MiB"), default: Some("2560"),
+        zh: "物理内存剩余低于这个 MiB 数时拒绝把新会话缓存在内存里（默认 2560）。机器上还跑其他大程序时调大它更稳。",
+        en: "RAM floor in MiB below which parking in RAM is refused.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "conversation_cache_park_gain", brief: "缓存前进阈值",
+        kind: ValueKind::Int { min: 0, max: 65536 },
+        unit: Some("token"), default: Some("256"),
+        zh: "同一会话比上次缓存又前进了多少 token 才值得重新换出一份新快照（默认 0 换出每次；我们四档设 256，减少小幅追加造成的反复写快照）。",
+        en: "Minimum tokens advanced since last snapshot to re-park a conversation.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "conversation_cache_rewind_keep", brief: "回退保留前缀数",
+        kind: ValueKind::Int { min: 0, max: 131072 },
+        unit: Some("token"), default: Some("4096"),
+        zh: "客户端发来更早历史（如去掉思考段重发）时，保留最近前缀可复用的重叠 token 数（上游设 4096 可减少无谓重读/缓存丢弃）。",
+        en: "Tokens of overlap kept when a client rewinds history without reasoning.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "conversation_cache_swap_block_mib", brief: "KV 交换块大小",
+        kind: ValueKind::Int { min: 0, max: 256 },
+        unit: Some("MiB"), default: Some("0"),
+        zh: "会话 KV 在显存与内存间按块交换的粒度（MiB，0 = 关闭分块交换，一次整体拷贝）。内存带宽/延迟调优项，通常保持 0。",
+        en: "Swap block granularity (MiB) for moving conversation KV; 0 = off.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "conversation_spill_mib", brief: "会话落盘容量",
+        kind: ValueKind::Int { min: 0, max: 524288 },
+        unit: Some("MiB"), default: Some("32768"),
+        zh: "SSD 会话落盘层的容量上限（MiB），0 = 关闭 SSD 落盘层。内存缓存不下的会话写到 sessions/ 目录，下次再聊起时从 SSD 恢复比重算提示快。",
+        en: "Disk spill capacity (MiB) for parked conversations; 0 disables the SSD tier.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "conversation_spill_persist", brief: "落盘跨重启保留",
+        kind: ValueKind::Bool,
+        unit: None, default: Some("true"),
+        zh: "开启后 SSD 落盘的会话在服务重启后仍然保留可复用（无参开关；要求已配 conversation_spill_mib 和目录）。注意换引擎版本后旧指纹不复用。",
+        en: "Keep spilled conversations on disk across server restarts.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "conversation_spill_idle_s", brief: "空闲落盘秒数",
+        kind: ValueKind::Int { min: 0, max: 86400 },
+        unit: Some("秒"), default: Some("20"),
+        zh: "配合落盘：空闲多少秒把当前会话和内存里还没落盘的 parked 会话写到 SSD（上游默认 20 秒），让重启也能恢复；0 = 不做空闲写出，只在正常停止或空间不够时写。",
+        en: "Idle seconds before writing live/unspilled conversations to SSD (0 = no idle writes).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "session_min_free_mib", brief: "落盘磁盘安全线",
+        kind: ValueKind::Int { min: 0, max: 65536 },
+        unit: Some("MiB"), default: Some("4096"),
+        zh: "磁盘可用空间低于这个 MiB 数时拒绝写出新的会话文件（默认 4096），防止塞满硬盘；0 表示不检查。",
+        en: "Minimum free disk space (MiB) required before writing session files.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "session_save_reclaim", brief: "落盘内存回收",
+        kind: ValueKind::Bool,
+        unit: None, default: Some("false"),
+        zh: "会话写盘发现内存不够时，允许回收未锁页的主机缓存腾内存（opt-in，--session-save-reclaim）。减少因内存紧张写盘失败的情况。",
+        en: "Allow reclaiming unpinned host caches when saving sessions runs short of RAM.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "prompt_cache", brief: "对话检查点份数",
+        kind: ValueKind::Int { min: 0, max: 64 },
+        unit: Some("份"), default: Some("6"),
+        zh: "在内存保留多少份对话检查点（每份约百余 MiB 内存）。多份检查点让编辑历史/回溯更便宜，但占内存。",
+        en: "Number of conversation checkpoints kept in RAM.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "prompt_cache_every", brief: "检查点间隔 token",
+        kind: ValueKind::Int { min: 0, max: 1048576 },
+        unit: Some("token"), default: Some("16384"),
+        zh: "每读入多少个新 prompt token 额外存一个检查点（默认 16384，0 = 不按间隔存）。",
+        en: "Interval (new prompt tokens) for saving extra checkpoints (0 = off).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "prompt_cache_tail", brief: "末尾检查点",
+        kind: ValueKind::Bool,
+        unit: None, default: Some("true"),
+        zh: "在提示末尾附近的块边界额外保留一个检查点（无参开关，默认关；开启后可加速末尾局部修改的复用）。",
+        en: "Keep an extra checkpoint near the prompt tail.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "prompt_cache_spread", brief: "分散检查点",
+        kind: ValueKind::Bool,
+        unit: None, default: Some("true"),
+        zh: "把检查点在上下文里分散分布而不是只按最近最少使用（无参开关）。客户端改写历史中后段时能少重读一些，我们四档默认开。",
+        en: "Spread checkpoints across context instead of most-recent-only.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "short_read", brief: "短增量直读阈值",
+        kind: ValueKind::Int { min: 0, max: 2048 },
+        unit: Some("token"), default: Some("64"),
+        zh: "新增提示短于这个 token 数时直接用单步解码路径读入而不走批量预填充（默认 64，0 = 关闭）。调太小会让中等长度增量走慢路径。",
+        en: "Fresh prompts shorter than this use decode-step reads (0 = off).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "env.STRATA_ADAPT_FETCH", brief: "自适应取数模式",
+        kind: ValueKind::Enum(&["0", "1", "2"]),
+        unit: None, default: None,
+        zh: "引擎环境变量 STRATA_ADAPT_FETCH（值必须是字符串 \"0\"/\"1\"/\"2\"）。上游 v0.2.37+ 在显存 ≤13 GiB 的 sm_86 卡上默认设为 \"2\"。设置后重启引擎生效，可对照测速。",
+        en: "Engine env STRATA_ADAPT_FETCH (string): adaptive fetch mode (0/1/2).",
+        note: Some("环境变量值用字符串。"),
+    },
+    SchemaEntry {
+        section: "engine", key: "env.STRATA_PF_GEMM_W8A8", brief: "W8A8 预填充 GEMM",
+        kind: ValueKind::Enum(&["0", "1"]),
+        unit: None, default: None,
+        zh: "引擎环境变量 STRATA_PF_GEMM_W8A8：\"1\" 开启 W8A8 INT8 张量核预填充 GEMM（上游 sm_80+ 默认 \"1\"），\"0\" 关闭。用户的本机预设关掉了它。",
+        en: "Engine env STRATA_PF_GEMM_W8A8: \"1\" on / \"0\" off (user preset sets \"0\").",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "env.STRATA_PF_W8A8_CACHE", brief: "W8A8 权重缓存",
+        kind: ValueKind::Enum(&["0", "1"]),
+        unit: None, default: None,
+        zh: "引擎环境变量 STRATA_PF_W8A8_CACHE：W8A8 预填充权重常驻显存缓存开关（\"0\" 关，其他值/不设为自动，在 VRAM 余量超过 3 GiB 时才缓存）。",
+        en: "Engine env STRATA_PF_W8A8_CACHE: \"0\" disables persistent W8A8 weight cache.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "env.STRATA_RTX30_Q4", brief: "RTX30 Q4 路径",
+        kind: ValueKind::Enum(&["0", "1"]),
+        unit: None, default: None,
+        zh: "引擎环境变量 STRATA_RTX30_Q4：\"1\" 开启 RTX 30 / sm_86 的 Q4 优化路径（上游新版默认可能开启），\"0\" 关闭。用户的本机预设设 \"0\"。",
+        en: "Engine env STRATA_RTX30_Q4: \"1\" on / \"0\" off (user preset sets \"0\").",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "env.STRATA_KQP_CUDA", brief: "KQP CUDA 核",
+        kind: ValueKind::Enum(&["0", "1"]),
+        unit: None, default: None,
+        zh: "引擎环境变量 STRATA_KQP_CUDA：\"1\" 开启 KQP CUDA 投影核（用户预设设为 \"1\"），\"0\" 关闭。",
+        en: "Engine env STRATA_KQP_CUDA (\"1\"/\"0\"); user preset sets \"1\".",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "env.STRATA_KQP_CUDA_EXACT", brief: "KQP 精确路径",
+        kind: ValueKind::Enum(&["0", "1"]),
+        unit: None, default: None,
+        zh: "引擎环境变量 STRATA_KQP_CUDA_EXACT：\"1\" 开启 KQP CUDA 精确顺序路径（用户预设 \"1\"），\"0\" 关闭。",
+        en: "Engine env STRATA_KQP_CUDA_EXACT (\"1\"/\"0\"); user preset sets \"1\".",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "env.STRATA_KQP_PARALLEL", brief: "KQP 并行路径",
+        kind: ValueKind::Enum(&["0", "1"]),
+        unit: None, default: None,
+        zh: "引擎环境变量 STRATA_KQP_PARALLEL：\"1\" 开启 KQP 并行路径（用户预设 \"1\"），\"0\" 关闭。",
+        en: "Engine env STRATA_KQP_PARALLEL (\"1\"/\"0\"); user preset sets \"1\".",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "env.STRATA_DEFAULTS", brief: "旧版默认总开关",
+        kind: ValueKind::Enum(&["0", "026"]),
+        unit: None, default: None,
+        zh: "引擎环境变量 STRATA_DEFAULTS：\"026\" 把上游自 v0.2.7 起改动的默认开关一次性退回 v0.2.6 行为（做新旧默认对照测速首选），\"0\"（或不设）恢复新版默认。单独特定的 STRATA_* 值仍优先于它。",
+        en: "Engine env STRATA_DEFAULTS: \"026\" rolls back defaults to v0.2.6 behavior; \"0\" restores current defaults.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "env.STRATA_ADAPT_PROMPT_WARM", brief: "提示路由预热缓存",
+        kind: ValueKind::Enum(&["0", "1"]),
+        unit: None, default: Some("1"),
+        zh: "引擎环境变量 STRATA_ADAPT_PROMPT_WARM：默认 \"1\" 开，按提示词路由统计预热专家热度分让热专家尽快入显存；\"0\" 关闭。",
+        en: "Engine env STRATA_ADAPT_PROMPT_WARM: \"1\" (default on) / \"0\" (off).",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "env.STRATA_PF_ALIAS", brief: "预填充缓冲别名",
+        kind: ValueKind::Enum(&["0", "1"]),
+        unit: None, default: Some("0"),
+        zh: "引擎环境变量 STRATA_PF_ALIAS：\"1\" 开启预填充 scratch 缓冲别名复用以降低峰值显存（默认 \"0\" 关），\"0\" 关闭。显存峰值紧张可试。",
+        en: "Engine env STRATA_PF_ALIAS: \"1\" aliases prefill scratch buffers to save peak VRAM; \"0\" off.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "engine", key: "vision", brief: "引擎接受图片",
+        kind: ValueKind::Bool,
+        unit: None, default: Some("true"),
+        zh: "引擎接受图片输入（--vision 无参开关）。false 时不给引擎传 --vision，图片请求会被拒绝。要和 vision.enabled 配合。",
+        en: "Lets the engine accept image input; keep in sync with vision.enabled.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "vision", key: "enabled", brief: "启用视觉编码器",
+        kind: ValueKind::Bool,
+        unit: None, default: Some("true"),
+        zh: "启用 strata-vision 图片编码器（mmproj）。与 engine.vision 同时开启才有完整图片输入。",
+        en: "Run the strata-vision image encoder; pair with engine.vision.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "vision", key: "gpu", brief: "视觉编码器用 GPU",
+        kind: ValueKind::Bool,
+        unit: None, default: Some("false"),
+        zh: "图片编码器跑在 GPU 上（true）还是 CPU（false，默认不占显存）。开 GPU 编码更快但 mmproj 约占 1 GB 显存，小显存卡慎开。",
+        en: "Run the image encoder on GPU (faster, ~1 GB VRAM) or CPU.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "vision", key: "threads", brief: "视觉编码线程数",
         kind: ValueKind::Int { min: 1, max: 64 },
         unit: Some("线程"), default: Some("8"),
-        zh: "CPU 图片编码的线程数。",
+        zh: "CPU 图片编码的线程数（默认 8；多核机器如 24 线程 CPU 可试 12）。",
         en: "Threads for CPU image encoding.",
+        note: None,
+    },
+    SchemaEntry {
+        section: "vision", key: "max_tokens", brief: "图片编码 token 上限",
+        kind: ValueKind::Int { min: 16, max: 8192 },
+        unit: Some("token"), default: Some("300"),
+        zh: "strata-vision 每张图片最多输出的 token 数（默认 300）。调高保留更多图像细节，但图片在上下文里占的位置和编码耗时也会增加。",
+        en: "Maximum vision tokens per image produced by strata-vision.",
         note: None,
     },
 ];
@@ -1197,11 +1646,15 @@ pub fn current_values(file: &FileConfig) -> BTreeMap<String, toml::Value> {
     let mut out = BTreeMap::new();
     for e in SCHEMA {
         let value = match e.section {
-            "engine" => file.engine.args.get(e.key).cloned(),
+            "engine" => match e.key.strip_prefix("env.") {
+                Some(env_key) => file.engine.env.get(env_key).map(|v| toml::Value::String(v.clone())),
+                None => file.engine.args.get(e.key).cloned(),
+            },
             "vision" => match e.key {
                 "enabled" => Some(toml::Value::Boolean(file.vision.enabled)),
                 "gpu" => Some(toml::Value::Boolean(file.vision.gpu)),
                 "threads" => Some(toml::Value::Integer(file.vision.threads as i64)),
+                "max_tokens" => Some(toml::Value::Integer(file.vision.max_tokens as i64)),
                 _ => None,
             },
             _ => None,
@@ -1220,16 +1673,29 @@ pub fn read_config(state: &Arc<AppState>) -> Result<(String, String, FileConfig)
     Ok((path.display().to_string(), text, file))
 }
 
-pub fn schema_report(state: &Arc<AppState>) -> Value {
+/// Full schema, or the entries matching a case-insensitive substring of `q` in path / brief / zh.
+pub fn schema_report(state: &Arc<AppState>, query: Option<&str>) -> Value {
     let values = read_config(state).map(|(_, _, f)| current_values(&f)).unwrap_or_default();
+    let q = query.map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
     let entries: Vec<Value> = SCHEMA
         .iter()
+        .filter(|e| {
+            q.as_ref().is_none_or(|q| {
+                let path = format!("{}.{}", e.section, e.key).to_lowercase();
+                path.contains(q.as_str()) || e.brief.to_lowercase().contains(q.as_str()) || e.zh.to_lowercase().contains(q.as_str())
+            })
+        })
         .map(|e| {
             let current = values.get(&format!("{}.{}", e.section, e.key));
             schema_value_json(e, current)
         })
         .collect();
-    json!({"entries": entries, "config_path": state.settings.config_path})
+    json!({
+        "entries": entries,
+        "query": query.map(str::trim).filter(|s| !s.is_empty()),
+        "total": SCHEMA.len(),
+        "config_path": state.settings.config_path,
+    })
 }
 
 pub fn preview(state: &Arc<AppState>, changes: &[Change]) -> Value {
@@ -1438,7 +1904,7 @@ enabled = true
     fn validation_rejects_unknown_and_out_of_range() {
         assert!(parse_changes(&serde_json::from_value(json!({"server.port": 9000})).unwrap()).is_err());
         assert!(parse_changes(&serde_json::from_value(json!({"engine.spec": 1})).unwrap()).is_err());
-        assert!(parse_changes(&serde_json::from_value(json!({"engine.kv": "q4_0"})).unwrap()).is_err());
+        assert!(parse_changes(&serde_json::from_value(json!({"engine.kv": "int4"})).unwrap()).is_err());
         assert!(parse_changes(&serde_json::from_value(json!({"engine.parallel": 2, "engine.expert_cache": "auto"})).unwrap()).is_ok());
     }
 
@@ -1499,7 +1965,7 @@ enabled = true
         let err = parse_change_list(&json!([{"path": "engine.spec", "value": 1}])).unwrap_err();
         assert!(err.contains("engine.spec") && err.contains("期望 整数 2..=16") && err.contains("收到 1"), "{err}");
         assert!(err.contains("get_config_schema"), "{err}");
-        let err = parse_change_list(&json!([{"path": "engine.kv", "value": "q4_0"}])).unwrap_err();
+        let err = parse_change_list(&json!([{"path": "engine.kv", "value": "int4"}])).unwrap_err();
         assert!(err.contains("\"int8\"|\"fp16\""), "{err}");
         let err = parse_change_list(&json!([{"path": "engine.spec"}])).unwrap_err();
         assert!(err.contains("缺少 value"), "{err}");
@@ -1587,5 +2053,73 @@ enabled = true
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
         assert!(!path.with_extension("agent-tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn expanded_schema_is_unique_and_env_entries_are_string_enums() {
+        let mut seen = std::collections::BTreeSet::new();
+        for e in SCHEMA {
+            let path = format!("{}.{}", e.section, e.key);
+            assert!(seen.insert(path.clone()), "duplicate schema path {path}");
+            if e.key.starts_with("env.") {
+                assert!(matches!(e.kind, ValueKind::Enum(_)), "{path}: env values must stay TOML strings");
+                let d = schema_default(e);
+                assert!(d.is_string() || d.is_null(), "{path}: env default must serialize as string");
+            }
+        }
+        for legacy in [
+            "engine.spec", "engine.draft_conf", "engine.draft", "engine.parallel", "engine.kv",
+            "engine.kv_resident", "engine.max_context", "engine.expert_cache", "engine.prefill",
+            "engine.ple_io", "engine.vram_reserve_mib", "engine.conversation_cache_mib",
+            "engine.prompt_cache", "engine.vision", "vision.enabled", "vision.gpu", "vision.threads",
+        ] {
+            assert!(seen.contains(legacy), "original whitelist key dropped: {legacy}");
+        }
+        assert!(seen.len() >= 60, "expected a comprehensive whitelist, got {}", seen.len());
+    }
+
+    #[test]
+    fn env_and_new_keys_patch_into_toml_and_round_trip() {
+        let text = "[engine]
+spec = 8
+pack = \"../pack\"
+
+[vision]
+threads = 8
+";
+        let changes = parse_change_list(&json!([
+            {"path": "engine.env.STRATA_KQP_CUDA", "value": "1"},
+            {"path": "engine.env.STRATA_DEFAULTS", "value": "026"},
+            {"path": "engine.spec", "value": 6},
+            {"path": "engine.kv_grow", "value": true},
+            {"path": "vision.max_tokens", "value": 400}
+        ])).unwrap();
+        let patched = patch_toml(text, &changes).unwrap();
+        let file: FileConfig = toml::from_str(&patched).unwrap();
+        assert_eq!(file.engine.env.get("STRATA_KQP_CUDA").map(String::as_str), Some("1"));
+        assert_eq!(file.engine.env.get("STRATA_DEFAULTS").map(String::as_str), Some("026"));
+        assert!(!file.engine.args.keys().any(|k| k.starts_with("env")), "env keys leaked into engine args: {:?}", file.engine.args.keys().collect::<Vec<_>>());
+        let argv = file.engine_argv();
+        assert!(argv.windows(2).any(|w| w[0] == "--spec" && w[1] == "6"), "{argv:?}");
+        assert!(argv.contains(&"--kv-grow".to_string()), "{argv:?}");
+        assert_eq!(file.vision.max_tokens, 400);
+
+        // Patching again must replace the dotted line in place and keep parsing.
+        let again = patch_toml(&patched, &parse_change_list(&json!([{"path": "engine.env.STRATA_KQP_CUDA", "value": "0"}])).unwrap()).unwrap();
+        let file2: FileConfig = toml::from_str(&again).unwrap();
+        assert_eq!(file2.engine.env.get("STRATA_KQP_CUDA").map(String::as_str), Some("0"));
+        assert_eq!(file2.engine.env.len(), 2);
+
+        // current_values reflects env strings and vision.max_tokens.
+        let cv = current_values(&file2);
+        assert_eq!(cv.get("engine.env.STRATA_KQP_CUDA").and_then(|v| v.as_str()), Some("0"));
+        assert_eq!(cv.get("vision.max_tokens").and_then(|v| v.as_integer()), Some(400));
+
+        // Env values must be strings: an integer argument is rejected with a clear error.
+        let bad = change_of("engine.env.STRATA_KQP_CUDA", &json!(1)).unwrap_err();
+        assert!(bad.contains("字符串") || bad.contains("\"1\""), "{bad}");
+        // Dangerous / out-of-whitelist keys stay rejected.
+        assert!(change_of("engine.pack", &json!("/tmp/other")).is_err());
+        assert!(change_of("engine.extra_args", &json!("--foo")).is_err());
+        assert!(change_of("engine.kind", &json!("q4lite")).is_err());
     }
 }

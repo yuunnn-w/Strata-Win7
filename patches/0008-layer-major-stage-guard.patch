@@ -1,0 +1,47 @@
+Subject: Guard layer-major staging so an unstaged non-resident expert never yields a null blob
+Upstream-Area: engine/src/prefill/prefill.cpp (lm_run staging loop)
+Guard: STRATA_HAVE_Q4S / native layer-major prefill path (unconditional logic fix)
+Why: With a small expert cache the layer-major staging ring is small (observed 8-slot ring at <=1477 cache slots), and the
+     prefetch-throttle condition (pending < max_pending) could stop the staging loop before the entry's own expert u.
+     The stage_of[u] < 0 branch then assumed expert e was resident, reading host_res == -1 and passing device_slot(-1)
+     (nullptr) as a weight blob to fused::native_kernel -> invalid read near null (0x36a80) reported asynchronously at PLE upload.
+Remove-When: Upstream lm_run always stages u before use and checks host_res / null blob_dev before dispatching.
+
+--- a/engine/src/prefill/prefill.cpp
++++ b/engine/src/prefill/prefill.cpp
+@@ -12560,17 +12560,30 @@
+             if (j == 0 || ents[j - 1].e != e) {   // the next expert: staged ahead, waited for, its blob located
+                 if (j > 0) ++u;
+                 const size_t u1 = need_grp ? ent_u[gp.j1 - 1] + 1 : uniq.size();
++                // A prefetch throttle must never leave the current entry's own expert unstaged: stage_one()
++                // already waits on its ring slot's previous-use event on m.copy, so staging u is safe.
+                 while (staged < uniq.size() &&
+-                       (stream_ahead ? pending < max_pending : staged <= u + lookahead) &&
+-                       (staged < u1 || job_of[staged] < 0)) {
++                       (staged <= u ||
++                        ((stream_ahead ? pending < max_pending : staged <= u + lookahead) &&
++                         (staged < u1 || job_of[staged] < 0)))) {
+                     if (!stage_one(staged)) return false;
+                     if (stage_of[staged] >= 0) ++pending;
+                     ++staged;
+                 }
+                 if (stage_of[u] < 0) {
+-                    blob_dev = m.cache->device_slot(m.host_res[(size_t) l * NEr + e]);
+-                    ++stats_.experts_resident;
+-                    ++lm_resident;
++                    // Only treat "not in a staged slot" as resident when host_res names a real cache slot.
++                    // A non-resident expert with host_res == -1 has device_slot(-1) == nullptr, and launching
++                    // the fused kernel with a null blob reads near-null addresses (async fault later seen at PLE upload).
++                    const int32_t rslot = m.host_res[(size_t) l * NEr + e];
++                    if (rslot >= 0) {
++                        blob_dev = m.cache->device_slot(rslot);
++                        ++stats_.experts_resident;
++                        ++lm_resident;
++                    } else {
++                        if (!stage_one(u) || stage_of[u] < 0) { err = "prefill (layer-major): an expert could not be staged"; return false; }
++                        if (stage_of[u] >= 0) ++pending;
++                        blob_dev = m.stage_dev[stage_of[u]];
++                    }
+                 } else {
+                     if (!need_grp) {
+                         pt.mark(kPfWaitCopy, cs);

@@ -105,6 +105,6 @@ Qwen4 的向量由社区提供（例如 `cxfcxf/qwen4-35b-cvec`，Apache-2.0，2
 
 ## 6. 用调参工具改配置
 
-`/api/agent/*` 可以在不重启服务的情况下改一部分 `[engine]` / `[vision]` 参数并重启引擎，
-失败自动回退。可改的键是白名单里的 17 项，其余一律拒绝。
-端点契约见 [API.md](API.md) 第 7 节，实际用法见 [AGENT_GUIDE.md](AGENT_GUIDE.md) 第 3 节。
+`/api/agent/*` 可以在不重启服务的情况下改白名单里的参数并重启引擎，失败自动回退。
+可改的键是白名单里的 73 项（`[engine]` 性能/显存/缓存参数、`[vision]` 参数，以及 10 个字符串值的 `env.STRATA_*`），其余一律拒绝。
+端点契约见 [API.md](API.md) 第 7 节，实际用法见 [AGENT_GUIDE.md](AGENT_GUIDE.md) 第 6 节。

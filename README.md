@@ -7,7 +7,7 @@
 所以引擎在 Win7 上编不出来。这个仓库做三件事：
 
 1. 用一组可重放的补丁（`patches/`）把上游源码搬到 CUDA 11.4 + MSVC 14.29 + C++17，
-   并替换掉只有 Win10 才有的 API。推理逻辑本身不改。
+   并替换掉只有 Win10 才有的 API。除一处上游小缓存预填充越界修复外，不改模型计算逻辑。
 2. 写一个不链接 CUDA 的服务器：tokenizer、对话模板、OpenAI API、网页、进程管理。
 3. 把上面两步变成一个能双击启动的目录，并用每周 CI 跟着上游走。
 
@@ -44,7 +44,7 @@
 
 - OpenAI 接口：`/v1/chat/completions`（流式、工具调用、思考内容、停止词、usage）、`/v1/completions`、`/v1/models`。
 - 256K 上下文（16 GB 档 512K），KV cache 用 int8，PLE 表直接从 SSD 读、不占内存。
-- DFlash2 投机解码（12 GB 和 16 GB 档默认开，实测稳态 100–160 tok/s，见 [docs/MODEL.md](docs/MODEL.md)）。
+- DFlash2 投机解码四档默认全开（12/16 GB 档 `spec=8`，6/8 GB 档 `spec=4`；12 GB 实测均值约 125–128 tok/s，见 [docs/MODEL.md](docs/MODEL.md)）。
 - 图片输入：由独立的 CPU 版 `strata-vision.exe` 编码，不占显存。
 - 多会话的 KV 缓存与磁盘 spill，适合多个 Agent 轮流调用同一个服务。
 - 对话页和监控页：默认中文、离线可用、不依赖 Node 或 CDN，能在 Win7 的 Chrome 109 / Firefox 115 上跑。

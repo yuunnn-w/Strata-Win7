@@ -2,7 +2,7 @@
 // Everything runs against strata-server's /api/agent/*; this file never touches a config file.
 "use strict";
 
-// The `changes` schema is generated from /api/agent/schema (17 paths), so a wrong key or type is
+// The `changes` schema is generated from /api/agent/schema (all whitelisted paths), so a wrong key or type is
 // rejected while the model decodes instead of after a round trip.
 const AGENT_TOOLS = [
   {
@@ -14,14 +14,16 @@ const AGENT_TOOLS = [
   {
     name: "get_engine_config",
     method: "GET", path: "/api/agent/config",
-    description: "返回配置文件全文、17 项可调项的当前值、hash 与 last_good_exists。",
+    description: "返回配置文件全文、全部可调项的当前值、hash 与 last_good_exists。",
     schema: {type: "object", properties: {}, additionalProperties: false},
   },
   {
     name: "get_config_schema",
     method: "GET", path: "/api/agent/schema",
-    description: "返回 17 个可调项的 path、类型/范围、默认值、中文说明与当前值。",
-    schema: {type: "object", properties: {}, additionalProperties: false},
+    description: "查可调参数的说明与取值范围。省略 q 返回全部可调项简表；传 q（如 spec、kv、cache、会话、env.STRATA）返回匹配项的完整中文说明与注意事项。记不清参数名、范围或含义时先查它。",
+    schema: {type: "object", properties: {
+      q: {type: "string", description: "可选过滤词：匹配 path 或中文说明的子串，例如 spec、kv_resident、env.STRATA。"},
+    }, additionalProperties: false},
   },
   {
     name: "get_recent_performance",
@@ -118,7 +120,7 @@ function agentChangesSchema(schemaEntries, withHash) {
         type: "object",
         properties: {
           path,
-          value: {anyOf: [{type: "number"}, {type: "string"}, {type: "boolean"}], description: "新值；engine.expert_cache 等可传 \"auto\"。"},
+          value: {anyOf: [{type: "number"}, {type: "string"}, {type: "boolean"}], description: "新值：数字、布尔或枚举字符串；可 auto 的项传 \"auto\"；engine.env.* 必须传字符串（如 \"0\"）。"},
         },
         required: ["path", "value"], additionalProperties: false,
       },
@@ -128,37 +130,70 @@ function agentChangesSchema(schemaEntries, withHash) {
   return {type: "object", properties, required: ["changes"], additionalProperties: false};
 }
 
+function agentRangeShort(e, isEnv) {
+  const k = e.kind || {};
+  if (Array.isArray(k.enum)) return k.enum.map((v) => (isEnv ? JSON.stringify(v) : String(v))).join("|");
+  if (k.minimum != null && k.maximum != null) return `${k.minimum}..${k.maximum}` + (k.anyOf ? "|auto" : "");
+  if (k.type === "boolean") return "bool";
+  return "";
+}
+
+function agentMetaStr(v, isEnv) {
+  if (v === undefined || v === null) return "";
+  if (isEnv) return JSON.stringify(String(v));
+  return String(v);
+}
+
+function agentGroupOf(e) {
+  const k = e.key || "";
+  if (k.startsWith("env.")) return "引擎环境变量（值必须写字符串）";
+  if (e.section === "vision" || k === "vision") return "视觉";
+  if (/^(spec|draft|mtp|suffix|lookup)/.test(k)) return "投机解码与草稿";
+  if (/^(kv|max_context|vram|ram_keep|parallel)/.test(k)) return "KV、上下文与显存";
+  if (/^(expert|ple_io|pcie|cpu_experts|adapt|pool|host_core)/.test(k)) return "专家缓存、内存与 CPU";
+  if (/^prefill/.test(k)) return "预填充";
+  return "会话缓存与提示词缓存";
+}
+
 function agentBasePrompt(schemaEntries, status) {
   const values = (status && status.config && status.config.values) || {};
   const profile = (status && status.config && status.config.path) || "strata.toml";
   const info = (status && status.engine && status.engine.info) || {};
-  const rows = schemaEntries.map((e) => {
-    const k = e.kind || {};
-    const range = k.minimum != null ? `${k.minimum}..${k.maximum}${k.anyOf ? "|auto" : ""}` :
-      k.enum ? k.enum.join("|") : k.type === "boolean" ? "bool" : "";
-    const cur = values[e.path] !== undefined ? `，当前 ${values[e.path]}` : "";
-    const def = e.default != null ? `，默认 ${e.default}` : "";
-    return `- ${e.path}：${e.brief || e.zh}${range ? `。范围 ${range}${def}${cur}` : `${def}${cur}`}`;
-  });
+  const groups = [];
+  const seen = new Map();
+  for (const e of schemaEntries) {
+    const g = agentGroupOf(e);
+    if (!seen.has(g)) { seen.set(g, []); groups.push(g); }
+    const isEnv = (e.key || "").startsWith("env.");
+    const meta = [];
+    const r = agentRangeShort(e, isEnv);
+    if (r) meta.push(r);
+    if (e.default !== undefined && e.default !== null) meta.push("默认" + agentMetaStr(e.default, isEnv));
+    if (values[e.path] !== undefined && values[e.path] !== null) meta.push("当前" + agentMetaStr(values[e.path], isEnv));
+    seen.get(g).push(`- ${e.path}(${meta.join(",")})：${e.brief || e.zh}`);
+  }
+  const body = groups.map((g) => `【${g}】\n` + seen.get(g).join("\n")).join("\n");
   return `你是本机 Strata 推理服务器的调参助手。目标：在显存/内存预算内提升解码速度与长上下文表现。
 
 当前：配置 ${profile}；引擎 ${info.engine || "?"}；上下文 ${info.context || "?"}；KV ${info.kv || "?"}；专家 ${info.expert_slots || "?"}/${info.experts || "?"}；显存空闲 ${info.vram_free_mib || "?"} MiB。
 
-可调项（完整解释用 get_config_schema 查询）：
-${rows.join(String.fromCharCode(10))}
+可调参数总表（path(取值,默认,当前)：简义；完整解释和注意事项用 get_config_schema 传 q 查询）：
+${body}
+
+参数约定：
+1. path 对应引擎 --参数（_ 换 -）。engine.env.* 是引擎环境变量，值必须是字符串（如 "0"、"1"、"026"）。bool 项 true=开启、false=关闭。
+2. 常用抓手：显存紧先看 engine.expert_cache、engine.kv_resident（kv_grow 仅 kv_resident=0 时生效）；12g 可微调 engine.vram_reserve_mib（6g/8g 默认不写它以保持小卡自适应）；长会话交替慢看 conversation_cache_*；DFlash2 速度调 draft_conf、spec（小缓存档用 4，12g 用 8）；CPU/PCIe 分担调 cpu_experts、pcie_frac。
 
 工作规则：
 1. 只在用户问性能、显存或调参时先调 get_system_status；其他问题直接回答。
 2. 一次改 1 项（最多 2 项），用 changes: [{"path": "...", "value": ...}]；先 preview_config_changes，再 apply_config_and_restart。
 3. apply 时把 get_engine_config 的 hash 作为 expected_hash；返回 stale_config 就先重读配置再改。
 4. 改完用 run_benchmark（runs=2，第一次为预热、不计入均值）对比；无提升或更差就用 rollback_config 并说明。
-5. 配置里的值与引擎的生效值不一定相同：引擎会按自己的策略调整（开了 suffix / lookup 草稿时，
-   engine.spec 的生效验证窗口 = 请求值 +2，mtp_max 才是请求值）。以 apply / get_engine_config
-   返回的引擎信息为准判断是否生效，不要为了抵消这种调整而再加减同一个值。
+5. 引擎生效值与配置请求值可能不同（例如 suffix / lookup 草稿开启时验证窗口会加宽）。以 apply / get_engine_config 返回的引擎信息为准判断是否生效，不要为抵消它再加减同一值。
 6. 只读工具（get_*）可以在同一轮一起调用；有写操作时一次只做一件事。
 7. 每次修改向用户说明：改动（旧值→新值）、重启是否成功（耗时）、测速对比。
 8. 重启失败会自动回退；读返回的 engine_log 解释原因（如显存不足）并给建议。
-9. 不要改模型、路径、端口、密钥（工具已禁止）；不要关闭视觉，除非用户明确要求。
+9. 模型路径、端口、密钥不在白名单（工具会拒绝）；不要关闭视觉，除非用户明确要求。
 10. 不要编造数字：所有性能结论来自工具返回值。`;
 }
 
@@ -244,6 +279,9 @@ async function runAgentTool(call, headersFn, signal) {
     const n = Math.max(1, Math.min(500, Math.round(+args.max_lines || +args.lines || 120)));
     url += `?${new URLSearchParams({max_lines: String(n)})}`;
   }
+  if (call.name === "get_config_schema" && typeof args.q === "string" && args.q.trim()) {
+    url += `?q=${encodeURIComponent(args.q.trim())}`;
+  }
   // A hung fetch would leave the card spinning forever; combine the caller's signal with a timer.
   const ctl = new AbortController();
   let timedOut = false;
@@ -269,18 +307,64 @@ async function runAgentTool(call, headersFn, signal) {
   }
 }
 
-// The tool result the model reads is capped per tool: the card keeps the whole report, but a large
-// schema/status/config dump must not fill a 4-8K context. Logs keep their tail, where a crash is explained.
+// Model-facing tool text: compact plain lines instead of verbose JSON. get_config_schema returns
+// the whole menu in brief lines (no q) or full zh/note explanations for filtered matches (q set),
+// so expanding the whitelist never gets its middle entries truncated away. The card keeps t.report.
 const AGENT_MODEL_BUDGET = {
   get_system_status: 1800,
-  get_engine_config: 4500,
-  get_config_schema: 1200,
+  get_engine_config: 10000,
+  get_config_schema: 24000,
   get_recent_performance: 3000,
   get_engine_log: 6000,
 };
 
+function agentSchemaModelText(report) {
+  const entries = Array.isArray(report.entries) ? report.entries : [];
+  const query = report.query != null && String(report.query).trim() !== "";
+  const total = report.total != null ? report.total : entries.length;
+  if (!query) {
+    const lines = [`可调参数共 ${total} 项（简表：path(取值,默认,当前)：简义）。查完整说明传 q，例如 q="draft_conf" 或 q="kv"。`];
+    for (const e of entries) {
+      const isEnv = e.path && e.path.startsWith("engine.env.");
+      const meta = [];
+      const r = agentRangeShort(e, isEnv);
+      if (r) meta.push(r);
+      if (e.default !== undefined && e.default !== null) meta.push("默认" + agentMetaStr(e.default, isEnv));
+      if (e.current !== undefined && e.current !== null) meta.push("当前" + agentMetaStr(e.current, isEnv));
+      lines.push(`- ${e.path}(${meta.join(",")})：${e.brief || ""}`);
+    }
+    return lines.join("\n");
+  }
+  const lines = [`匹配 "${report.query}" 的参数 ${entries.length} 项（详细说明）：`];
+  for (const e of entries) {
+    const isEnv = e.path && e.path.startsWith("engine.env.");
+    const r = agentRangeShort(e, isEnv);
+    const cur = e.current === undefined || e.current === null ? "未在文件中设置（用默认）" : agentMetaStr(e.current, isEnv);
+    const def = e.default === undefined || e.default === null ? "—" : agentMetaStr(e.default, isEnv);
+    lines.push(`- ${e.path}${r ? ` [${r}]` : ""} 默认=${def} 当前=${cur}\n  ${e.zh || e.brief || ""}${e.note ? `\n  注意：${e.note}` : ""}`);
+  }
+  if (!entries.length) lines.push("没有匹配项；换个关键词（如参数英文 key 或中文名词）再试。");
+  return lines.join("\n");
+}
+
+function agentConfigModelText(r) {
+  const vals = r.values && typeof r.values === "object" ? r.values : {};
+  const kv = Object.keys(vals).sort().map((k) => `${k}=${vals[k] === null ? "null" : String(vals[k])}`).join(", ");
+  return [
+    `配置文件: ${r.path || r.config_path || ""}  hash: ${r.hash || ""}  last_good_exists: ${!!r.last_good_exists}`,
+    `当前可调值（未列出的用引擎默认）: ${kv || "（无）"}`,
+    "配置文件全文:",
+    String(r.text || ""),
+  ].join("\n");
+}
+
 function agentResultForModel(t) {
-  const text = typeof t.result === "string" ? t.result : "";
+  const r = t.report;
+  if (t.name === "get_config_schema" && r && Array.isArray(r.entries)) return agentSchemaModelText(r).slice(0, AGENT_MODEL_BUDGET.get_config_schema);
+  if (t.name === "get_engine_config" && r && typeof r.text === "string") {
+    return agentConfigModelText(r).slice(0, AGENT_MODEL_BUDGET.get_engine_config);
+  }
+  const text = typeof t.result === "string" ? t.result : (r !== undefined ? JSON.stringify(r) : "");
   const budget = AGENT_MODEL_BUDGET[t.name] ?? 5000;
   if (text.length <= budget) return text;
   const head = Math.min(1500, Math.floor(budget / 3));

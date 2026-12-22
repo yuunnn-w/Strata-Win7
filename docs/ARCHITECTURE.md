@@ -17,7 +17,7 @@ strata-engine.exe（C++/CUDA 11.4）    strata-vision.exe（CPU 图片编码器�
 ```
 
 服务器不链接 CUDA，也不加载权重；它只做协议、文本处理和进程管理。引擎是上游 Strata 的程序，
-本仓库只用补丁改变它的构建方式，不改推理逻辑。图片编码器是独立进程，只在请求里有图片时使用。
+引擎程序来自上游 Strata，本仓库的补丁主要做 CUDA 11.4 / C++17 / Win7 兼容适配，另有一处修复上游小缓存预填充越界的缺陷（`0008`，见 [PATCHING.md](PATCHING.md)）。图片编码器是独立进程，只在请求里有图片时使用。
 网页是静态文件，由同一个服务器提供，离线可打开。
 
 `strata-device.exe`（也是上游程序）只用来列出显卡，不参与推理路径。
@@ -100,7 +100,7 @@ GGUF 引擎的路径：`strata-vision.exe` 用 `ENC` 逐图编码，输出 SVE1 
 三件事让上游能在 Win7 上跑起来：
 
 - 补丁系列（`patches/series`）：CUDA 12 才有的 launch / graph / driver-entry API 用兼容头覆盖，
-  C++20 写法改成 C++17，Win10 的 CPU Sets API 换成运行时探测加回退。
+  C++20 写法改成 C++17，Win10 的 CPU Sets API 换成运行时探测加回退；另有 layer-major 小缓存越界修复（0008）。
 - 一个 fatbin 覆盖 sm_75 / sm_80 / sm_86：构建脚本用 `-DCMAKE_CUDA_ARCHITECTURES=75-real;80-real;86-real;86-virtual`，
   结束后用 `cuobjdump` 检查产物里真的有对应 cubin 和 PTX。
 - CRT 与 API 回退：引擎和视觉静态链接 CRT（`/MT`）并链接 VC-LTL5 与 YY-Thunks；
@@ -158,6 +158,8 @@ profiles/*.toml + strata-engine.exe + strata-vision.exe
 - 回退也失败时报告 `fatal: true`，服务和页面不死，磁盘仍是原配置。
 - 写操作共用一把锁，同时只允许一个；`get_engine_config` 返回的 `hash` 可以作为 `expected_hash`
   防止并发覆盖。
-- 可改的键是一个白名单（17 项），模型路径、程序路径、端口、密钥、网页目录都不在其中。
+- 可改的键是一个白名单（73 项：引擎/视觉数值、布尔、枚举参数，以及 10 个只允许字符串值的 `engine.env.STRATA_*` 环境变量），
+  模型路径、程序路径、`extra_args`、端口、密钥、网页目录都不在其中。环境变量改的是子进程环境，重启后生效；
+  前端给模型读的工具结果按紧凑文本拼装，`get_config_schema` 支持传 `q` 过滤查完整说明，避免条目多时被截断。
 
 接口契约见 [API.md](API.md) 第 7 节，用法见 [AGENT_GUIDE.md](AGENT_GUIDE.md)。

@@ -1396,11 +1396,20 @@ async fn agent_config(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
     }
 }
 
-async fn agent_schema(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+#[derive(Debug, serde::Deserialize)]
+struct AgentSchemaQuery {
+    q: Option<String>,
+}
+
+async fn agent_schema(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<AgentSchemaQuery>,
+) -> Response {
     if let Err(r) = agent_guard(&state, &headers) {
         return r;
     }
-    Json(crate::agent::schema_report(&state)).into_response()
+    Json(crate::agent::schema_report(&state, query.q.as_deref())).into_response()
 }
 
 #[derive(Debug, serde::Deserialize)]

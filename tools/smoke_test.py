@@ -189,7 +189,7 @@ def main() -> int:
         import base64
         url = "data:image/png;base64," + base64.b64encode(png_red_blue()).decode("ascii")
         code, r = chat(base, [{"type": "text", "text": IMG_QUESTION},
-                              {"type": "image_url", "image_url": {"url": url}}], 32)
+                              {"type": "image_url", "image_url": {"url": url}}], 96)
         got = content_of(r) if code == 200 else ""
         low = str(got).lower()
         ck.add(code == 200 and "red" in low and ("blue" in low or "navy" in low), "chat.image", f"content={got!r}")

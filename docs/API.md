@@ -198,7 +198,7 @@ enabled = true      # false 时所有 /api/agent/* 返回 404
 |---|---|
 | `GET /api/agent/status` | `restarting`、引擎状态与 `INFO`、运行期的 ctx / parallel / vision、配置路径与 `hash`、完整指标 |
 | `GET /api/agent/config` | 配置全文 `text`、路径、`hash`（apply 时作为 `expected_hash`）、解析出的 `values`、是否存在 last-good |
-| `GET /api/agent/schema` | 17 个可调项：`path` / `kind` / `unit` / `default` / `brief` / `zh` / `en` / `note` / `current` |
+| `GET /api/agent/schema?q=` | 73 个可调项：`path` / `kind` / `unit` / `default` / `brief` / `zh` / `en` / `note` / `current`。可选 `?q=词` 按 path 或中文说明子串过滤；响应带 `query` 与 `total`（总白名单数） |
 | `GET /api/agent/performance` | 最近请求、累计值、`live` |
 | `GET /api/agent/log?max_lines=N` | 引擎日志尾部（只读最后 256 KB，默认 120 行，最多 500） |
 | `GET /api/agent/last_report` | 最近一次写操作的报告与 `phase`（`stopping` / `starting` / `rolling_back`） |
@@ -219,16 +219,24 @@ enabled = true      # false 时所有 /api/agent/* 返回 404
 （`expected_hash` 与当前文件不符，报告里带 `current_hash`）、`busy`（409）、`forbidden`（403）、
 `no_config` / `no_backup`、`fatal`（500）。
 
-可改的键只有这 17 项：
+可改的键共 73 项（完整机器可读列表与每项 `zh`/`note` 用 `GET /api/agent/schema` 获取）：
 
 ```text
-engine: spec draft_conf draft parallel kv kv_resident max_context expert_cache
-        prefill ple_io vram_reserve_mib conversation_cache_mib prompt_cache vision
-vision: enabled gpu threads
+engine（投机与草稿）：  spec draft draft_conf draft_cap draft_tap draft_fallback draft_rule draft_mtp_spec draft_mtp_min_p spec_min_p mtp_max_t mtp_hnorm suffix_draft lookup_chain lookup_chain_min lookup_max_t spec_long_ctx
+engine（并发/KV/显存）： parallel max_context kv kv_resident kv_grow vram_reserve_mib vram_elastic vram_segment_mib ram_keep_gib
+engine（专家/CPU/内存）：expert_cache ple_io expert_cache_per_layer pcie_frac cpu_experts adapt_min_gain adapt_swaps adapt_every adapt_async pool_workers pool_tasks pool_affinity host_core
+engine（预填充）：     prefill prefill_head_alias
+engine（会话与落盘）：  conversation_cache_mib conversation_cache_slots conversation_cache_min_tokens conversation_cache_min_free_mib conversation_cache_park_gain conversation_cache_rewind_keep conversation_cache_swap_block_mib conversation_spill_mib conversation_spill_persist conversation_spill_idle_s session_min_free_mib session_save_reclaim prompt_cache prompt_cache_every prompt_cache_tail prompt_cache_spread short_read
+engine（环境变量，键前缀 env.）：engine.env.STRATA_ADAPT_FETCH engine.env.STRATA_PF_GEMM_W8A8 engine.env.STRATA_PF_W8A8_CACHE engine.env.STRATA_RTX30_Q4 engine.env.STRATA_KQP_CUDA engine.env.STRATA_KQP_CUDA_EXACT engine.env.STRATA_KQP_PARALLEL engine.env.STRATA_DEFAULTS engine.env.STRATA_ADAPT_PROMPT_WARM engine.env.STRATA_PF_ALIAS
+vision 与 engine.vision：vision.enabled vision.gpu vision.threads vision.max_tokens engine.vision
 ```
 
-范围限制：`kv` 只允许 `int8` / `fp16`，`parallel` 1–4，`spec` 2–16，`max_context` 4096–1048576
-（256K 以上没有实机数据）。模型路径、引擎程序、端口、密钥、网页目录都不在白名单里。
+约定与范围：`engine.env.*` 是引擎环境变量，键里的 `env.` 前缀保留，值**必须是字符串**（如 `"1"`、`"0"`、`"026"`），
+服务器写成 `[engine]` 下的 `env.STRATA_X = "1"`，TOML 解析进 `[engine.env]`。`bool` 项都是引擎无参开关（或 `vision`
+布尔项），`true` 开启、`false` 关闭。枚举范围：`kv` 为 `int8` / `fp16` / `fp8` / `q4_0` / `k8v4`，`draft` 为 `dflash2` / `auto` / `mtp`（`mtp` 需另配
+`--mtp` 目录，DFlash2 档默认未配），`ple_io` 为 `direct` / `mmap` / `ram` / `anon`（后三个会大量占内存），
+`parallel` 1–4，`spec` 2–16，`max_context` 4096–1048576。数值范围与默认值以 `/api/agent/schema` 各项 `kind` / `default` 为准。
+模型路径、草稿/pack 路径、`extra_args`、引擎程序、端口、密钥、网页目录都不在白名单里。
 
 备份放在配置目录的 `.agent-backups/`（文件名带毫秒时间戳，只留最近 20 个）。
 `*.last-good` 只在启动成功后写，用于崩溃后的兜底。

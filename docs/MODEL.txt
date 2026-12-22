@@ -28,7 +28,7 @@ File   : mmproj-BF16.gguf      902,822,144 B  db3ccef727493272bd338ca87a3e186caa
 Use    : `strata-vision.exe --mmproj mmproj-BF16.gguf` on the CPU; the engine is
          started with `--vision` so picture placeholders are accepted.
 
-DFlash2 drafter (12 GB and 16 GB profiles)
+DFlash2 drafter (all four VRAM profiles: spec=8 on 12/16 GB, spec=4 on 6/8 GB)
 ------------------------------------------
 Source : https://www.modelscope.cn/models/RadixArk/Qwen4-35B-A3B-Dflash2
 File   : model.safetensors (790 MB BF16)

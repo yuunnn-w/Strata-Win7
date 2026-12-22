@@ -12,6 +12,7 @@
 0005-win7-cpu-sets.patch
 0006-q4lite-cuda11.patch
 0007-unbuffered-engine-stderr.patch
+0008-layer-major-stage-guard.patch
 ```
 
 ## 规则
@@ -32,6 +33,7 @@
 | 0005 | Win7 CPU Sets 回退 | 已验证（真机 Win7 反馈后加固） | 动态加载 Win10 API，并探测返回 `ERROR_NOT_SUPPORTED` 的桩；Win7 用可逆 group affinity，CPU Sets 被拒时也回退它；`STRATA_WIN7_CPU_AFFINITY=0` 关闭 |
 | 0006 | q4lite CUDA 11.4 / MSVC 19.29 | 已验证 | FP8 软件类型、`Sl` 提到命名空间、CMake 注入兼容头；graph 调用由 0001 覆盖 |
 | 0007 | 引擎 stderr 无缓冲 | 已验证 | MSVC 在 stderr 是管道时块缓冲，服务器读不到实时的 park/失败日志；与上游对 stdout 的 `_IONBF` 同一处理 |
+| 0008 | layer-major 暂存越界保护 | 已验证 | 小专家缓存下预取节流会漏掉当前专家，把未驻留专家当常驻读 `host_res=-1` 得到空指针 blob；改为当前专家未暂存时强制 `stage_one(u)` |
 
 ## 已废弃 / 已合并
 
