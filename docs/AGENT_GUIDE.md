@@ -8,8 +8,8 @@
 
 一个能在 Windows 7 SP1 x64 上跑的本地大模型推理服务：
 
-- 推理内核是上游开源项目 [Strata](https://github.com/Niko1221/Strata)（本包锁定 v0.2.36.1，
-  引擎 0.1.88）。本仓库用一组补丁让它能在 CUDA 11.4 + 驱动 474.11 + sm_75/sm_80/sm_86 上编译，
+- 推理内核是上游开源项目 [Strata](https://github.com/Niko1221/Strata)（本包锁定 v0.2.37，
+  引擎 0.1.89）。本仓库用一组补丁让它能在 CUDA 11.4 + 驱动 474.11 + sm_75/sm_80/sm_86 上编译，
   推理逻辑没有改动。
 - `strata-server.exe` 是外壳：OpenAI 兼容 API、对话页与监控页、托管引擎和图片编码器进程。
 - 模型固定为 Qwen4-35B-A3B：GSQ-RCO IQ3_S 权重 + Q8_0 的 PLE 表 + DFlash2 草稿模型 +
@@ -21,7 +21,7 @@
 
 ```text
 strata-server.exe        外壳：HTTP、网页、进程管理
-strata-engine.exe        推理引擎（Strata 0.1.88，GGUF 路线，sm_75/sm_80/sm_86）
+strata-engine.exe        推理引擎（Strata 0.1.89，GGUF 路线，sm_75/sm_80/sm_86）
 strata-vision.exe        图片编码器（CPU）
 strata-device.exe        列出显卡用
 cudart64_110.dll cublas64_11.dll cublasLt64_11.dll   CUDA 11.4 运行库，必须和 exe 同目录
@@ -94,7 +94,7 @@ start-12g.bat
 ### 4.3 `[engine]`
 
 键名就是引擎参数，`_` 对应 `-`；值写 `true` 表示只加开关，`false` 表示不加；
-数组会变成重复的 flag。上游新加的参数不用改代码也能用，未知参数会原样传给引擎
+数组用逗号连成一个值。上游新加的参数不用改代码也能用，未知参数会原样传给引擎
 （但引擎不认识某个 flag 会直接退出，所以别拼错）。
 
 | 键 | 含义与取值 |
@@ -108,7 +108,7 @@ start-12g.bat
 | `expert_cache` | 常驻显存的专家槽数（总共 10,240）。`auto` 按空闲显存决定，也可以写整数 |
 | `prefill` | 预填充分块大小（token），`auto` 或 512–16384 |
 | `max_context` | 上下文窗口（token）。KV 和验证缓冲随它增大 |
-| `kv` | `int8`（默认）或 `fp16`。int8 显存减半，实测速度与 fp16 在噪声内 |
+| `kv` | `int8`（默认，显存减半）或 `fp16`。上游也提供 `fp8`（本包编进去了），我们没实机验证，交付配置和调参工具仍用 `int8` |
 | `kv_resident` | 每层常驻显存的 KV 位置数，其余在锁页内存里换入换出；0 表示全部驻留 |
 | `vram_reserve_mib` | 给系统和驱动预留的显存，自动专家缓存会按它收缩 |
 | `parallel` | 并发解码槽数。四档都是 1，见 §5 |
@@ -126,9 +126,11 @@ start-12g.bat
 | `conversation_cache_park_gain` | 换出/换入会话的收益阈值 |
 | `conversation_spill_mib` / `conversation_spill_dir` | 会话状态落盘的容量与目录（用落盘必须给目录） |
 | `conversation_spill_persist` | 落盘的会话跨重启保留 |
+| `conversation_spill_idle_s` | 落盘开启时，空闲多少秒把当前会话和内存缓存里还没落盘的会话写到 SSD（上游默认 20；0 表示只在正常停止或空间不够时写） |
 | `prompt_cache` | 保留的对话检查点份数（每份约百余 MiB 内存） |
 | `prompt_cache_every` | 每隔多少 token 存一个检查点 |
 | `prompt_cache_tail` / `prompt_cache_spread` | 检查点覆盖尾部 / 分散保存 |
+| `cpu_experts` | 专家不在显存里时谁算：`auto`（上游默认）让引擎自己测 CPU 和 PCIe 拷贝哪边快并自动调比例，专家 100% 在显存里时不启动任何 CPU 线程；`0` 强制只用 GPU 从内存拷专家；写整数 N 强制用 N 个 CPU 线程 |
 | `extra_args` | 原样追加的引擎参数数组，用于上游新参数 |
 | `[engine.env]` | 任意 `STRATA_*` 调优变量，原样进引擎进程 |
 
@@ -218,6 +220,14 @@ start-12g.bat
 | 想同时服务多个客户端 | 不要开 `parallel`，用 `conversation_cache_mib` / `conversation_spill_*` 复用会话；是否真的在复用，看监控页的“对话缓存”卡片或 `/metrics` 的 `conversation_cache.parks / restores / parked`（引擎重启后重新计数） |
 | 启动失败或被自动回退 | 降 `max_context` 或 `spec`；`kv` 保持 `int8`；`vram_reserve_mib` 调回默认 |
 | 不需要图片 | `vision.enabled = false` 且 `[engine] vision = false`（除非用户要求，默认别关） |
+
+上游 0.2.37 给 sm_86（RTX 30 / A4000）和 sm_75（RTX 20 / Quadro RTX）加了一批默认打开的内核开关，例如 sm_86 的
+`STRATA_ATTN_PF`、`STRATA_MMVQ_IL_86Q`、`STRATA_UC_SWZ` 和显存 ≤13 GiB 卡上的 `STRATA_ADAPT_FETCH=2`，以及
+W8A8 预填充权重缓存（最多 3072 MiB，但只在空闲显存扣掉这部分后还剩 3 GiB 以上时才分配，小显存卡不会因此超用）。
+觉得升级后变慢或行为不对，可以在 `[engine.env]` 里设 `STRATA_DEFAULTS = "026"` 把这一组默认全部退回 0.2.6 的行为做对照，
+也可以用 `STRATA_PF_W8A8_CACHE = "0"` 单独关掉 W8A8 权重缓存。调参工具的白名单只改 `[engine]` 的普通键，改环境变量要在配置文件里手动改。
+会话落盘文件带有引擎版本号：从旧版本引擎升上来后，`sessions/` 里旧版本写的会话不会复用（直接删掉旧文件即可）。
+
 
 ### 6.5 安全边界
 

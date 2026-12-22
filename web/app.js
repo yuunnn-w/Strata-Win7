@@ -648,7 +648,7 @@ function renderContext(live, eng, last, on) {
   }
   $("ctx-pct").textContent = c.pct == null ? "–" : `${c.pct}%`;
   $("ctx-pct").dataset.tone = c.tone;
-  $("ctx-sub").textContent = c.ctx ? `${kfmt(c.used)} / ${ctxfmt(c.ctx)}` : "–";
+  $("ctx-sub").textContent = c.ctx ? `${kfmt(c.used)} / ${kfmt(c.ctx)}` : "–";
   for (const k of ["cached", "read", "answer", "free"]) {
     $(`ctx-leg-${k}`).textContent = c.ctx || k !== "free" ? kfmt(c[k]) : "–";
     $(`ctx-row-${k}`).classList.toggle("is-now", c.now === k);
@@ -1608,16 +1608,24 @@ function renderChatHead() {
     sub.textContent = [health.model || "Strata", ctx ? tr("chat.subContext", "{n} context", {n: ctxfmt(ctx)}) : null,
                        tr("chat.subLocal", "local")].filter(Boolean).join(" · ");
   }
+  renderContextChip((lastMetrics && lastMetrics.live) || null, (lastMetrics && lastMetrics.engine) || null);
 }
-function renderContextChip(live, eng, last) {
+function renderContextChip(live, eng) {
   const el = $("chat-ctx");
   if (!el) return;
+  // Only our own turn's live counters, or the last turn this conversation's messages actually ran;
+  // m.requests[0] belongs to whatever client made the last request on the server.
   let used = 0;
-  if (live && (live.state === "reading" || live.state === "generating")) used = (live.prompt_tokens || 0) + (live.generated || 0);
-  else if (last) used = (last.prompt_tokens || 0) + (last.output_tokens || 0);
+  if (busy != null && live && (live.state === "reading" || live.state === "generating")) used = (live.prompt_tokens || 0) + (live.generated || 0);
+  else for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m && m.role === "assistant" && m.ctxTokens) { used = m.ctxTokens; break; }
+  }
   const ctx = (eng && eng.max_context) || healthContext();
-  el.textContent = used && ctx ? `ctx ${kfmt(used)} / ${ctxfmt(ctx)}` : "ctx –";
-  el.title = ctx ? tr("chat.ctxTitle", "{used} of {ctx} tokens in this conversation, as the server counted them.", {used: fmt(used), ctx: fmt(ctx)}) : "";
+  el.textContent = used && ctx
+    ? tr("chat.ctxChip", "上下文 {used} / {ctx}", {used: kfmt(used), ctx: kfmt(ctx)})
+    : tr("chat.ctxChipEmpty", "上下文 –");
+  el.title = tr("chat.ctxTitle", "{used} of {ctx} tokens in this conversation, as the server counted them.", {used: fmt(used), ctx: fmt(ctx)});
 }
 function renderComposerLive(live) {
   const el = $("composer-live");
@@ -2209,6 +2217,7 @@ async function generateReply(opts = {}) {
       }
       if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
       const n = usage ? usage.completion_tokens : null;
+      if (usage && usage.prompt_tokens) m.ctxTokens = usage.prompt_tokens;
       if (n) turnTokens += n;
       const ended = cut ? tr("chat.interruptedLower", "interrupted") : tr("chat.stoppedLower", "stopped");
       if (turnTokens && firstAt) {

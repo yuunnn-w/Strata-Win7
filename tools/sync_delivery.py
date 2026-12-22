@@ -26,6 +26,7 @@ DRY = False
 # The manifest covers everything the folder ships, not what a running service leaves behind.
 SKIP_DIRS = {"logs", "profiles/.agent-backups"}
 SKIP_NAMES = {"SHA256SUMS"}
+SKIP_SUFFIXES = (".last-good",)
 SESSIONS_KEEP = "sessions/README.txt"
 
 
@@ -91,7 +92,7 @@ def manifest() -> list[str]:
         if not path.is_file():
             continue
         rel = path.relative_to(DELIVERY).as_posix()
-        if path.name in SKIP_NAMES:
+        if path.name in SKIP_NAMES or path.name.endswith(SKIP_SUFFIXES):
             continue
         if any(rel.startswith(d + "/") for d in SKIP_DIRS):
             continue

@@ -44,7 +44,7 @@ index 395f9ac55..371846a43 100644
  /// the pinned threads (Linux, exactly 2 nodes); `test` splits by thread index (thread j -> slice j % 2) with no real
  /// node, for the parity test.
 diff --git a/engine/include/strata/kernels/cpu/pool.hpp b/engine/include/strata/kernels/cpu/pool.hpp
-index 6540d6945..0eb5c8eb2 100644
+index 652f99f1b..64e201f28 100644
 --- a/engine/include/strata/kernels/cpu/pool.hpp
 +++ b/engine/include/strata/kernels/cpu/pool.hpp
 @@ -164,6 +164,11 @@ std::vector<int> physical_cores(bool skip_first, PoolAffinity affinity = PoolAff
@@ -302,10 +302,10 @@ index a7dbf93e6..60977bb01 100644
  }  // namespace strata::hy4_flash::cpu::detail
  #endif
 diff --git a/engine/src/kernels/cpu/pool.cpp b/engine/src/kernels/cpu/pool.cpp
-index 4681826f4..bc1c5e33f 100644
+index 9ece7a05d..d81c25336 100644
 --- a/engine/src/kernels/cpu/pool.cpp
 +++ b/engine/src/kernels/cpu/pool.cpp
-@@ -731,13 +731,29 @@ ThreadAffinity pin_current_thread(int core) {
+@@ -733,13 +733,29 @@ ThreadAffinity pin_current_thread(int core) {
      if (core < 0) return {};
  #if defined(_WIN32)
      ThreadAffinity previous;
@@ -339,7 +339,7 @@ index 4681826f4..bc1c5e33f 100644
      previous.valid = true;
      return previous;
  #else
-@@ -756,10 +772,18 @@ ThreadAffinity pin_current_thread(int core) {
+@@ -758,10 +774,18 @@ ThreadAffinity pin_current_thread(int core) {
  void restore_thread_affinity(const ThreadAffinity& previous) {
      if (!previous.valid) return;
  #if defined(_WIN32)
@@ -360,7 +360,7 @@ index 4681826f4..bc1c5e33f 100644
          std::fprintf(stderr, "strata cpu pool: host CPU Set restoration failed: %lu\n",
                       (unsigned long) GetLastError());
  #else
-@@ -769,6 +793,32 @@ void restore_thread_affinity(const ThreadAffinity& previous) {
+@@ -771,6 +795,32 @@ void restore_thread_affinity(const ThreadAffinity& previous) {
  #endif
  }
  
@@ -551,11 +551,11 @@ index 6f0e40202..35e71a320 100644
  }  // namespace strata::kernels::cpu::detail
  #endif
 diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
-index 18a3684b8..e79ab3af2 100644
+index 6aedc6fcc..d3f792989 100644
 --- a/engine/src/program/generate.cpp
 +++ b/engine/src/program/generate.cpp
-@@ -26997,14 +26997,8 @@ int main(int argc, char** argv) {
-                     static const bool conc_on_host = std::getenv("STRATA_TEST_CONC_ON_HOST_CPU") != nullptr;
+@@ -30712,14 +30712,8 @@ int main(int argc, char** argv) {
+                     static const bool conc_on_host = ::strata::program::RuntimeConfig::value("STRATA_TEST_CONC_ON_HOST_CPU") != nullptr;
                      std::vector<ULONG> host_cpu_sets;
                      if (conc_on_host) {
 -                        const HANDLE self = GetCurrentThread();
@@ -571,7 +571,7 @@ index 18a3684b8..e79ab3af2 100644
                          static bool said = false;
                          if (!said) {
                              said = true;
-@@ -27024,10 +27018,10 @@ int main(int argc, char** argv) {
+@@ -30739,10 +30733,10 @@ int main(int argc, char** argv) {
                      auto conc_thread_cpus = [&] {
                          strata::aux_cpus::pin_current_thread();
  #if defined(_WIN32)

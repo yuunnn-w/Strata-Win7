@@ -184,6 +184,10 @@ if (-not (Test-Path $rc)) {
     "-DSTRATA_ENABLE_SYCL=OFF",
     "-DSTRATA_HIP_GFX906=OFF",
     "-DSTRATA_BW_Q4_BUILD=OFF",
+    "-DSTRATA_CPU_OPT_ZNVER3=OFF",
+    "-DSTRATA_CUDA_IQ_CUR_SLOT=OFF",
+    # v0.2.37 added provider dispatch: ON is upstream's default and it is runtime-off; pinned so a flip is deliberate.
+    "-DSTRATA_ENABLE_MOE_PROVIDER=ON",
     "-DCMAKE_EXE_LINKER_FLAGS=$win7Link"
 )
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }

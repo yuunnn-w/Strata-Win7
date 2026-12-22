@@ -49,6 +49,12 @@ CUDA 12 才有的 launch / graph / driver-entry API。
 - 剩下的个别地方仍然要直接改：`pdl.hpp` 的 host 侧 PDL 路径、`sampler.cu` 的 cluster 采样、
   `qsa_*_attn.cu` 的 `__grid_constant__` 与 lambda 内 constexpr、`fused_gr.cu` 的显式捕获、
   `verify.cpp` 的节点优先级 API。
+- CUDA 11.8 才有的 FP8 / BF16 头文件与硬件转换（v0.2.37 起覆盖）：`kv_fp8.hpp` 的 `<cuda_fp8.h>` 只在
+  `CUDART_VERSION >= 11080` 下包含，硬件 `__nv_cvt_*` 分支只在它且 `__CUDA_ARCH__ >= 890` 时走，其余走自带的纯整数/浮点
+  E4M3 转换（包括
+  `kv_fp8x2_to_half2` 的 `__floats2half2_rn` 回退）；`backends/cuda/native_bf16.cuh` 在 `< 11080` 时用
+  整数四舍五入转 BF16（与上游 HIP 分支同一个公式）；`core/flag_order.hpp` 补 `#include` 兼容头，因为它用了
+  `cudaDriverEntryPointQueryResult` 和四参数 `cudaGetDriverEntryPoint`，被宿主 `.cpp` 间接包含时同样要生效。
 
 ### 0002-cxx17-compat
 
@@ -56,10 +62,12 @@ nvcc 11.4 没有 C++20，另外它对 lambda 里引用函数作用域的 `conste
 "the value of \*this cannot be used as a constant"）。做法是把这类常量改成
 `static constexpr`（或在非 lambda 路径用 `enum : bool`），需要参与编译期判断的改成模板参数函数。
 
-- `pinned.cu`、`prefill/kernels.cu`、`dense_i8_tc.cu`、`moe_fused_iq_body.inc`：函数内局部
-  `constexpr` 改 `static constexpr`。
-- `iq_kernels.cu`：C++20 的模板 lambda 改成 C++17 泛型 lambda 加 `s26_expand` 辅助。
-- `moe_fused_iq.cu` 与共享的 `moe_fused_iq_body.inc`：wrapper 的 `GU`/`NT`/`F16`/`DM16` 同样处理，
+- `pinned.cu`、`prefill/kernels.cu`、`dense_i8_tc.cu`、`moe_fused_iq_body.inc`、`whole_stage.inc`、
+  `q8_tc_exact_v2.cuh`：核函数作用域的局部 `constexpr` 改 `static constexpr`。新增 `.inc` 或新 kernel
+  wrapper 时把它的作用域常量一起改，否则 `if constexpr` 在 lambda 里会报同一个错。
+- `iq_kernels.cu`：C++20 的模板 lambda 改成 C++17 泛型 lambda 加 `s26_expand` 辅助；`kStageSplit` 改 `static constexpr`。
+- `moe_fused_iq.cu` 与共享的 `.inc`：wrapper（`native_kernel` / `queued_kernel` / `whole_stage_kernel` /
+  `native_kernel_dm16`）的 `GU`/`NT`/`F16`/`DM16` 等同样处理，
   lambda 里的 `KLEAN` 改成只看模板参数的 `iq_klean_on<WT, GU, WW, NT, F16>()`，条件必须和上游的
   `KLEAN` 保持完全一致（上游加了 `T_Q2_K` / `T_Q3_K` 就要一起加）。
 - `r9700_q4_draft.hpp`：lambda 内的数组界写成完整限定的 `strata::spec::TreePlan16::kMaxT`，
@@ -69,7 +77,8 @@ nvcc 11.4 没有 C++20，另外它对 lambda 里引用函数作用域的 `conste
 ### 0003-gdn-movmatrix-fallback
 
 `gdn_tc.cuh` 里的 `movmatrix.sync.aligned.m8n8.trans.b16` 是 PTX 7.8（CUDA 11.8）才认识的指令，
-在 11.4 用两次 `__shfl_sync` 实现同一个 8×8 b16 转置。
+在 11.4 用两次 `__shfl_sync` 实现同一个 8×8 b16 转置。外层守卫跟着上游（v0.2.37 起上游把它放宽为
+`STRATA_GDN_TC_SM80 || STRATA_GDN_TC_SM75`，补丁的内外两层守卫都要跟着放）。
 
 ### 0004-dflash2-enable
 
@@ -129,6 +138,14 @@ python tools/patch_doctor.py --check
 - 上游重构了被补丁覆盖的函数 → 补丁跟着新结构走，不用宏硬顶。
 - 上游修好了某个补丁要解决的问题 → 删掉补丁，并在 `patches/README.md` 记录哪个版本起不再需要。
 - 上游删了或改名了文件 → 视为需要人工处理，CI 会失败，不要靠 `--3way` 蒙过去。
+
+编译调试不要盲跑全量 `build-engine.ps1`：它每次都 `reset --hard` + `clean -fdx`，改一行也要全编二三十分钟，
+而且 ninja 默认遇到第一个失败就停。建议先用 `vendor/strata` 同样的 CMake 参数在 `.upstream/engine` 上另建一个
+开发构建目录（例如 `build/engine-dev`），用 `ninja -k 0` 跑一遍——它会编完所有互不影响的目标并列出**全部**编译错误。
+`iq_kernels.cu`、`native_mmvq.cu` 这类大文件要跑十几分钟，用 `-k 0` 一轮就能把所有失败 TU 找齐，再一次性修完、
+增量重跑（只重编失败的那几个），确认能整链接过之后再跑正式 `build-engine.ps1` 出干净产物。
+如果改了代码导致补丁内容变化，在 `.upstream` 里按补丁逐个提交（每个补丁一个 commit，文件归属见 `docs/PATCHING.md` 上面各节），
+再用每个 commit 相对其父提交的 `git diff` 重新生成 `.patch`（写 LF），最后跑 `patch_doctor` 确认严格重放且无 fuzz。
 
 改完必须重新验证：`build-engine.ps1` 全量构建、`cuobjdump` 的架构检查（脚本自带）、
 `tools/win7_audit.py`、`cargo test --workspace --locked`、交付目录上的实机冒烟。

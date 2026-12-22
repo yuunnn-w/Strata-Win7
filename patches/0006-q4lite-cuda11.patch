@@ -70,10 +70,10 @@ index 000000000..0b75df493
 +
 +#endif
 diff --git a/engine/src/q4lite/CMakeLists.txt b/engine/src/q4lite/CMakeLists.txt
-index 702c60228..118aa3447 100644
+index a4d34ad5a..9000e4cb2 100644
 --- a/engine/src/q4lite/CMakeLists.txt
 +++ b/engine/src/q4lite/CMakeLists.txt
-@@ -265,3 +265,15 @@ if(NOT Q4LITE_HIP)
+@@ -272,3 +272,15 @@ if(NOT Q4LITE_HIP)
    set_target_properties(test_pr24_prefill PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
    add_test(NAME test_pr24_prefill COMMAND test_pr24_prefill)
  endif()
@@ -90,10 +90,10 @@ index 702c60228..118aa3447 100644
 +  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHsc>")
 +endif()
 diff --git a/engine/src/q4lite/q4_qsa_bw.cu b/engine/src/q4lite/q4_qsa_bw.cu
-index 01ab069af..91901fa15 100644
+index 33f5b9eaa..71fdb437c 100644
 --- a/engine/src/q4lite/q4_qsa_bw.cu
 +++ b/engine/src/q4lite/q4_qsa_bw.cu
-@@ -6,7 +6,11 @@
+@@ -7,7 +7,11 @@
  
  #include <cuda_fp16.h>
  #if !defined(STRATA_USE_HIP)

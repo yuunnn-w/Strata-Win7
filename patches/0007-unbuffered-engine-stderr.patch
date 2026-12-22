@@ -8,10 +8,10 @@ Why: MSVC block-buffers stderr once it is a pipe, so the server (the Monitor's
 Remove-When: upstream unbuffers stderr itself.
 
 diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
-index 18a3684b8..9fb20a731 100644
+index d3f792989..165826db0 100644
 --- a/engine/src/program/generate.cpp
 +++ b/engine/src/program/generate.cpp
-@@ -4067,6 +4067,10 @@ int main(int argc, char** argv) {
+@@ -4184,6 +4184,10 @@ int main(int argc, char** argv) {
      // pipe or a file is block-buffered, so a program that dies loses every line it had already printed - which
      // turns "it crashed at step 7" into "it crashed somewhere", and the difference is a debugging session.
      std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -21,4 +21,4 @@ index 18a3684b8..9fb20a731 100644
 +    std::setvbuf(stderr, nullptr, _IONBF, 0);
      // A requested pipelined MTP window needs deferred commits. Keep an explicit
      // self-commit choice, but prevent architecture defaults from silently overriding the request.
-     if (strata::program::batch_groups::disable_default_self_commit(std::getenv("STRATA_PIPED_MTP"), std::getenv("STRATA_BATCH_SELF_COMMIT"))) {
+     if (strata::program::batch_groups::disable_default_self_commit(::strata::program::RuntimeConfig::value("STRATA_PIPED_MTP"), ::strata::program::RuntimeConfig::value("STRATA_BATCH_SELF_COMMIT"))) {

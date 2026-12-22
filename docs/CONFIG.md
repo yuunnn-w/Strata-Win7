@@ -24,7 +24,7 @@
 三条路，都在 `strata-server.exe` 里实现：
 
 1. `[engine]` 表里直接写键名。键名里的 `_` 会换成 `-`，所以 `max_context = 262144` 变成
-   `--max-context 262144`；值为 `true` 只加开关不带参数，`false` 整个省略；数组变成重复的 flag。
+   `--max-context 262144`；值为 `true` 只加开关不带参数，`false` 整个省略；数组用逗号连成一个值（引擎的列表参数就是这个格式）。
 2. `extra_args = ["--lookup-chain", "4"]`：原样追加，用于上游新加的参数。
 3. 命令行 `--engine-arg <ARG>`（可重复）和 `--engine-env KEY=VALUE`（可重复）：
    直接给引擎加参数和环境变量，不改配置文件。
@@ -52,6 +52,9 @@
 完整列表以 `strata-engine.exe --help` 为准。服务器不复制引擎的默认值——没写的参数就不传，
 这样上游改默认值时不会在 Rust 侧留下旧值。
 
+例如上游 v0.2.37 新加的 `--cpu-experts`（CPU 参与漏专家计算：`auto` / `0` / 线程数）和
+`--conversation-spill-idle-s`（会话落盘的空闲写出秒数）在配置文件里直接写 `cpu_experts = "auto"` 和
+`conversation_spill_idle_s = 30` 即可，不用等外壳加白名单。
 引擎对不认识的 flag 会直接退出，所以升级上游后要改的是映射，不是透传机制。
 `[engine.env]` 里的 `STRATA_*` 变量同理，原样进入引擎进程的环境。
 

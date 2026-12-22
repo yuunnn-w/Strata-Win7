@@ -5,13 +5,13 @@ Why: ptxas 11.4 does not know movmatrix.sync.aligned.m8n8.trans.b16 (PTX 7.8).
 Remove-When: the toolkit is 11.8 or newer.
 
 diff --git a/engine/src/prefill/gdn_tc.cuh b/engine/src/prefill/gdn_tc.cuh
-index 121183fd1..ed6effdec 100644
+index b886a6256..3f2151f5f 100644
 --- a/engine/src/prefill/gdn_tc.cuh
 +++ b/engine/src/prefill/gdn_tc.cuh
-@@ -168,9 +168,23 @@ __device__ __forceinline__ void gtc_mma3_f16(float (&c)[4], const uint32_t (&ah)
+@@ -204,9 +204,23 @@ __device__ __forceinline__ void gtc_mma3_f16(float (&c)[4], const uint32_t (&ah)
  }
  __device__ __forceinline__ uint32_t gtc_movm_trans(uint32_t x) {
- #if STRATA_GDN_TC_SM80
+ #if STRATA_GDN_TC_SM80 || STRATA_GDN_TC_SM75
 +#if defined(CUDART_VERSION) && CUDART_VERSION < 11080
 +    // CUDA 11.4's ptxas predates movmatrix.sync.aligned.m8n8.trans.b16: the same 8x8 b16 transpose through two shuffles.
 +    // Lane l's source register holds (row l / 4, columns 2 (l % 4) and 2 (l % 4) + 1); a transposed lane wants two

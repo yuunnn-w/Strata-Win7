@@ -5,10 +5,10 @@ Why: nvcc 11.4 cicc crashes on the static local lambda in df2_attn_tc_env_ok; th
 Remove-When: upstream rewrites the function or the profile moves to CUDA 12+.
 
 diff --git a/engine/src/core/dflash2.cpp b/engine/src/core/dflash2.cpp
-index 613a61dc8..84b93f0ed 100644
+index 8ea923824..7f0fb0f08 100644
 --- a/engine/src/core/dflash2.cpp
 +++ b/engine/src/core/dflash2.cpp
-@@ -192,6 +192,12 @@ const Dflash2Drafter::Tensor& Dflash2Drafter::find(const std::string& name) cons
+@@ -347,6 +347,12 @@ const Dflash2Drafter::Tensor& Dflash2Drafter::find(const std::string& name) cons
  }
  
  bool Dflash2Drafter::load(const std::string& path, int device, std::string& err) {
@@ -21,7 +21,7 @@ index 613a61dc8..84b93f0ed 100644
      device_ = device;
      const OnDevice on_device(device_);
      std::FILE* f = std::fopen(path.c_str(), "rb");
-@@ -805,7 +811,7 @@ bool Dflash2Drafter::capture(int n, const float* taps, std::string& err) {
+@@ -1314,7 +1320,7 @@ bool Dflash2Drafter::capture(int n, const float* taps, std::string& err) {
      cudaGraph_t graph = nullptr;
      cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
      if (!ok) { if (graph) cudaGraphDestroy(graph); return false; }
@@ -31,10 +31,10 @@ index 613a61dc8..84b93f0ed 100644
      if (ce != cudaSuccess) {
          err = std::string("dflash2: capture: ") + cudaGetErrorString(ce);
 diff --git a/engine/src/kernels/cuda/dflash2.cu b/engine/src/kernels/cuda/dflash2.cu
-index d849250b8..1a69ea4be 100644
+index ebe2cc32a..94de3a682 100644
 --- a/engine/src/kernels/cuda/dflash2.cu
 +++ b/engine/src/kernels/cuda/dflash2.cu
-@@ -1966,11 +1966,13 @@ bool df2_dev_is_sm80_plus(int dev) {
+@@ -3164,11 +3164,13 @@ bool df2_dev_is_sm80_plus(int dev) {
      });
  }
  

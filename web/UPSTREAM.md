@@ -2,7 +2,7 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.36.1, commit `5e99cab09deed62e2628d2b5a710dfe99cee9ab8`). The page is served by our Rust
+v0.2.37, commit `7c98495a367b22cd968bb46f0a474058dbaf377b`). The page is served by our Rust
 server at `/` and `/monitor.html`, with its assets under `/web/`.
 
 `web/` is maintained here rather than copied at build time. Each upstream update is read as a diff
@@ -14,6 +14,8 @@ readable against each other:
   (`expert_slots / experts`) instead of the cache's share of the card's memory, falling back to the
   old formula only when the engine reports no expert count (#10010).
 - Monitor: the decode-rate cards ignore a one-token sample (#8545).
+- Monitor: the context dial's sub-label formats the total window with `kfmt` like `used` and the legend, so
+  "3.0k / 256K" does not mix decimal `k` and binary `K` (upstream v0.2.37's `ctx-sub` fix).
 - About: the speculation row prints no count for a word-valued `spec` (#8052).
 - Chat: an unreadable picture turn returns to the composer with a toast, keyed on this server's
   `error.code = invalid_image` (#8447); `.mq4/.mq5/.mqh` attachments are accepted.
@@ -79,6 +81,9 @@ Agent tuning (this project only, nothing like it upstream):
   in place so streaming never rebuilds an open card.
 - The sidebar's chat rows fill the sidebar and show a relative time on the right (hover swaps it
   for the pin/rename/delete actions).
+- The header context chip (`chat-ctx`) counts this conversation's own turns (live token counters while
+  this page is generating, else the last completed turn's `prompt_tokens`), not `m.requests[0]` which
+  belongs to whichever client made the last server request. Labels come from `chat.ctxChip` keys.
 
 ## What is not used
 

@@ -631,5 +631,7 @@
   "undo": "撤销",
   "unit.hours": " 小时",
   "unit.minutes": " 分钟",
-  "unit.seconds": " 秒"
+  "unit.seconds": " 秒",
+  "chat.ctxChip": "上下文 {used} / {ctx}",
+  "chat.ctxChipEmpty": "上下文 –"
 }
