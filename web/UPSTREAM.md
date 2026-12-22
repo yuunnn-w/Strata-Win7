@@ -2,7 +2,7 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.37, commit `7c98495a367b22cd968bb46f0a474058dbaf377b`). The page is served by our Rust
+v0.2.38, commit `91eb3c22e7e3986030e2304a5d6c77d7672c3494`). The page is served by our Rust
 server at `/` and `/monitor.html`, with its assets under `/web/`.
 
 `web/` is maintained here rather than copied at build time. Each upstream update is read as a diff

@@ -114,7 +114,7 @@
   "image_generation": false,
   "thinking": true,
   "engine": {"mode": "gguf", "state": "ready", "ready": true, "context": 262144,
-             "queue_depth": 0, "version": "0.2.37", "last_error": null, "gen": 1,
+             "queue_depth": 0, "version": "0.2.38", "last_error": null, "gen": 1,
              "expert_slots": 4801, "experts": 10240, "expert_cache_mib": 5865,
              "vram_free_mib": 1147, "spec": 8, "mtp_max": 8, "lookup": 3},
   "vision": {"enabled": true, "reader": "cpu", "mmproj": "mmproj-BF16.gguf", "gpu": false},

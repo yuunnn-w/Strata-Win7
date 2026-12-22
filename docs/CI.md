@@ -75,10 +75,10 @@ issue 开着且本次推送改了 patches/ UPSTREAM.lock tools/ assets/ .github/
 | 名称 | 含义 |
 |---|---|
 | `VERSION` | 外壳 + 补丁的版本，例如 `0.2.9` |
-| `UPSTREAM.lock.product_version` | 上游产品版本，例如 `0.2.37` |
-| `UPSTREAM.lock.engine_version` | 上游引擎版本，例如 `0.1.89` |
+| `UPSTREAM.lock.product_version` | 上游产品版本，例如 `0.2.38` |
+| `UPSTREAM.lock.engine_version` | 上游引擎版本，例如 `0.1.90` |
 | release tag | `v<product_version>-win7.<run_number>` |
-| release 标题 | `Strata 0.2.37 (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86)` |
+| release 标题 | `Strata 0.2.38 (Win7 / CUDA 11.4 / sm_75+sm_80+sm_86)` |
 
 release 的 notes 用 `gh release create --generate-notes`，不单独维护 notes 文档。
 发布内容是 `tools/package.ps1` 产出的 zip（不含权重）。只保留最近 4 个：

@@ -188,6 +188,8 @@ if (-not (Test-Path $rc)) {
     "-DSTRATA_CUDA_IQ_CUR_SLOT=OFF",
     # v0.2.37 added provider dispatch: ON is upstream's default and it is runtime-off; pinned so a flip is deliberate.
     "-DSTRATA_ENABLE_MOE_PROVIDER=ON",
+    "-DSTRATA_BUILD_GLIMMER=OFF",
+    "-DSTRATA_BUILD_MUSE_GLIMMER=OFF",
     "-DCMAKE_EXE_LINKER_FLAGS=$win7Link"
 )
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }

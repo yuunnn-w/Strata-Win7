@@ -54,7 +54,7 @@ python tools/upstream_check.py --fail-on-drift   # lock 与上游最新 tag 是�
 | `-DCMAKE_CUDA_ARCHITECTURES=75-real;80-real;86-real;86-virtual` | 一个 fatbin 覆盖 Turing + Ampere，另带 sm_86 的 PTX。PowerShell 里分号列表必须加引号 |
 | `-DCMAKE_CUDA_FLAGS=--pre-include=<cuda11_compat.hpp>` | 给所有 CUDA 翻译单元注入 CUDA 12 API 的兼容声明 |
 | `-DSTRATA_PORTABLE=ON` | `/MT` 静态 CRT |
-| `-DSTRATA_BUILD_TESTS=OFF` 和关掉所有其它引擎家族 / 后端（Inkling、Hy4、Ling32、split、NemoChonk、HIP、SYCL、Blackwell 追加） | 非目标形状，省编译时间也少一处补丁面。这里把上游每一个家族开关都显式写下来：上游加新家族或改默认值时，不会悄悄把那几万行编进 CUDA 11.4 的产物里 |
+| `-DSTRATA_BUILD_TESTS=OFF` 和关掉所有其它引擎家族 / 后端（Inkling、Hy4、Ling32、split、NemoChonk、Glimmer、HIP、SYCL、Blackwell 追加） | 非目标形状，省编译时间也少一处补丁面。这里把上游每一个家族开关都显式写下来：上游加新家族或改默认值时，不会悄悄把那几万行编进 CUDA 11.4 的产物里 |
 | `-DCMAKE_EXE_LINKER_FLAGS` | 指向 `assets/win7` 的 VC-LTL5 库与 YY_Thunks_for_Win7.obj |
 
 产物在 `build\engine\strata.exe`（发布包里改名 `strata-engine.exe`）和 `strata-device.exe`。
