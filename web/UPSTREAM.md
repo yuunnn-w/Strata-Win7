@@ -2,7 +2,7 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.38, commit `91eb3c22e7e3986030e2304a5d6c77d7672c3494`). The page is served by our Rust
+v0.2.40, commit `715c2c3b1d19d4b87b1a930e20a3286d25765d11`). The page is served by our Rust
 server at `/` and `/monitor.html`, with its assets under `/web/`.
 
 `web/` is maintained here rather than copied at build time. Each upstream update is read as a diff
@@ -17,6 +17,8 @@ readable against each other:
 - Monitor: the context dial's sub-label formats the total window with `kfmt` like `used` and the legend, so
   "3.0k / 256K" does not mix decimal `k` and binary `K` (upstream v0.2.37's `ctx-sub` fix).
 - About: the speculation row prints no count for a word-valued `spec` (#8052).
+- About / Settings: pasted API keys drop newlines, surrounding quotes and a leading `Bearer ` prefix,
+  the key-needed warning latch resets on save, and saving on the About tab reloads `/config` (#10703).
 - Chat: an unreadable picture turn returns to the composer with a toast, keyed on this server's
   `error.code = invalid_image` (#8447); `.mq4/.mq5/.mqh` attachments are accepted.
 - Chat: a completed, unchanged, tool-free reply's reasoning is replayed for the same model and

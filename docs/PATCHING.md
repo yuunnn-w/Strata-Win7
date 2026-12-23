@@ -32,7 +32,7 @@ Why: 不改会怎样
 Remove-When: 上游满足什么条件时可以删掉
 ```
 
-## 3. 现在的八个补丁
+## 3. 现在的七个补丁
 
 ### 0001-cuda11-api-compat
 
@@ -109,14 +109,6 @@ nvcc 11.4 没有 C++20，另外它对 lambda 里引用函数作用域的 `conste
 调参工具在启动失败时读的日志尾巴都会滞后几 KB 的日志。补丁在同一个位置补上
 `std::setvbuf(stderr, nullptr, _IONBF, 0)`，理由与上游那行 `stdout` 完全相同，不加平台分支。
 
-### 0008-layer-major-stage-guard
-
-上游 `engine/src/prefill/prefill.cpp` 的 layer-major 预填充循环 `lm_run` 在专家缓存较小（实测 ≤2,321 槽、暂存 ring 只有 8 槽）时会自动启用。预取循环的节流条件 `pending < max_pending` 可能在当前条目自己的专家 `u` 还没暂存时就退出循环；随后的 `if (stage_of[u] < 0)` 分支假定“未暂存就是常驻显存”，去读 `host_res[e]`。非驻留专家的 `host_res` 是 `-1`，`device_slot(-1)` 返回 `nullptr`，融合 kernel 从 `nullptr + 0x36a80` 读权重越界。这个异步非法访问通常在后面的 PLE 行上传处才报出来（`prefill: the PLE rows' upload failed: an illegal memory access`），长提示下 400，严重时直接把引擎进程打死。
-
-上游开启 layer-major 的条件是非显存专家占比 ≥55%、溢出字节 ≥4 GiB 且提示长度 ≥2 倍分块；6 GB / 8 GB 档的小专家缓存还会被上游“小专家缓存提示路径”直接切进 layer-major，所以这不是边缘情况。
-
-补丁做两件事：预取节流条件永远放行 `staged <= u`（当前专家优先入队）；进入 `stage_of[u] < 0` 分支时先看 `rslot = host_res[...]`，`rslot >= 0` 才按常驻取 `device_slot(rslot)`，否则调 `stage_one(u)` 现场暂存并等待（`stage_one` 内部已经等待 ring 槽上一次的复用事件，安全）。不关闭 layer-major，保留它对小缓存长提示的预填充加速。用 compute-sanitizer 12.8 memcheck 跑过 4K/12K 提示（0 条非法访问），并在 845 / 1477 / 2321 / 5263 槽下用 3,979 / 11,579 / 34,379 token 全新提示实测全部 HTTP 200。
-
 ## 4. 不算补丁的东西
 
 构建选项都由 `tools/build-engine.ps1` 通过 `-D` 传入，上游的 `CMakeLists.txt` 保持原样：
@@ -128,7 +120,7 @@ nvcc 11.4 没有 C++20，另外它对 lambda 里引用函数作用域的 `conste
 | `CMAKE_CUDA_ARCHITECTURES` | `75-real;80-real;86-real;86-virtual` |
 | `CMAKE_CUDA_FLAGS` | `--pre-include=<cuda11_compat.hpp>` |
 | `STRATA_ENABLE_CUDA` / `STRATA_NATIVE_EXPERTS` / `STRATA_PORTABLE` | ON |
-| `STRATA_BUILD_INKLING*` / `STRATA_BUILD_HY4*` / `STRATA_BUILD_TESTS` | OFF |
+| `STRATA_BUILD_INKLING*` / `STRATA_BUILD_HY4*` / `STRATA_BUILD_GLIMMER` / `STRATA_BUILD_MUSE_GLIMMER` / `STRATA_BUILD_DSV41` / `STRATA_BUILD_TESTS` | OFF |
 
 ## 5. 跟着上游更新
 

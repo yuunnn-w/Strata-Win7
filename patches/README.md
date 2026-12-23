@@ -12,7 +12,6 @@
 0005-win7-cpu-sets.patch
 0006-q4lite-cuda11.patch
 0007-unbuffered-engine-stderr.patch
-0008-layer-major-stage-guard.patch
 ```
 
 ## 规则
@@ -33,13 +32,12 @@
 | 0005 | Win7 CPU Sets 回退 | 已验证（真机 Win7 反馈后加固） | 动态加载 Win10 API，并探测返回 `ERROR_NOT_SUPPORTED` 的桩；Win7 用可逆 group affinity，CPU Sets 被拒时也回退它；`STRATA_WIN7_CPU_AFFINITY=0` 关闭 |
 | 0006 | q4lite CUDA 11.4 / MSVC 19.29 | 已验证 | FP8 软件类型、`Sl` 提到命名空间、CMake 注入兼容头；graph 调用由 0001 覆盖 |
 | 0007 | 引擎 stderr 无缓冲 | 已验证 | MSVC 在 stderr 是管道时块缓冲，服务器读不到实时的 park/失败日志；与上游对 stdout 的 `_IONBF` 同一处理 |
-| 0008 | layer-major 暂存越界保护 | 已验证 | 小专家缓存下预取节流会漏掉当前专家，把未驻留专家当常驻读 `host_res=-1` 得到空指针 blob；改为当前专家未暂存时强制 `stage_one(u)` |
 
 ## 已废弃 / 已合并
 
 | 补丁 | 上游版本 | 原因 |
 |---|---|---|
-| （暂无） | | |
+| 0008（0.2.10 临时引入的 layer-major 暂存保护） | v0.2.40（引擎 0.1.92） | 上游在 `lm_stage_plan.hpp` 用 `lm_max_grp_staged` 把每组暂存的非驻留专家数限制在 `stage_n/2` 以内，并补齐 `host_res` 与槽位指针检查；本地状态机模拟与 3060 真机实测（0.1.92 无补丁在 845/1,477/2,321/5,263 槽跑 3.9K/11.6K/34K 全新提示全部 HTTP 200）均确认上游已修复 |
 
 ## 生成补丁
 

@@ -189,8 +189,8 @@ RTX 3060 12 GB、`profiles/strata-12g.toml` 的实测：
 - 6g/8g 刻意不写 `vram_reserve_mib`：上游只对未显式传 `--vram-reserve-mib` 的自动缓存启用小卡自适应
   （预留自动下调到最低 300 MiB、按 `bytes_needed_owned` 给提示路径先留小块缓冲再分槽、紧张时借用保留槽降到 16）。
 - 小槽（约 <800–900 槽，视 chunk 而定）借不出提示缓冲时，引擎会改用自配提示缓冲（比借用模式多占一些非槽位显存）；
-  layer-major 超块大小始终按运行时 `cudaMemGetInfo` 空闲显存收敛并在预填充后释放。补丁 `0008` 已修复这条路径原来必现的
-  `PLE rows' upload failed: illegal memory access` 崩溃，四档长提示都能跑通。
+  layer-major 超块大小始终按运行时 `cudaMemGetInfo` 空闲显存收敛并在预填充后释放。上游自 v0.2.40 起在
+  `lm_max_grp_staged` 里把每组暂存的专家数限制在 ring 的一半以内并加了空指针检查，这条小槽长提示越界已原生修复。
 
 16 GB 的 512K、6 GB / 8 GB 的 256K 都没有对应物理机实测（3060 只有 12 GB），到目标机器后先跑一次长提示确认不触发共享显存换页；
 若 6 GB 真机明显换页变慢，把 `max_context` 降到 131072 或减少 `conversation_cache_mib`。

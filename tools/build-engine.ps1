@@ -65,7 +65,9 @@ if ($LASTEXITCODE -ne 0) {
     Write-Warning "git fetch failed (offline?); using the existing clone at $commit"
 }
 git -C $UpstreamDir reset --hard $commit
+if ($LASTEXITCODE -ne 0) { throw "git reset --hard $commit failed in $UpstreamDir (commit missing locally?)" }
 git -C $UpstreamDir clean -fdx -q
+if ($LASTEXITCODE -ne 0) { throw "git clean -fdx failed in $UpstreamDir" }
 
 if (-not $SkipPatch) {
     $series = Get-Content "patches\series" | Where-Object { $_.Trim() -ne "" }
@@ -190,6 +192,7 @@ if (-not (Test-Path $rc)) {
     "-DSTRATA_ENABLE_MOE_PROVIDER=ON",
     "-DSTRATA_BUILD_GLIMMER=OFF",
     "-DSTRATA_BUILD_MUSE_GLIMMER=OFF",
+    "-DSTRATA_BUILD_DSV41=OFF",
     "-DCMAKE_EXE_LINKER_FLAGS=$win7Link"
 )
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }

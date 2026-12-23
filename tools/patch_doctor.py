@@ -22,7 +22,6 @@ GUARD_MARKERS = {
     "0005-win7-cpu-sets.patch": ["STRATA_WIN7_CPU_AFFINITY", "GetProcAddress", "GetThreadGroupAffinity"],
     "0006-q4lite-cuda11.patch": ["Q4LITE_WIN7_COMPAT", "fp8_soft"],
     "0007-unbuffered-engine-stderr.patch": ["setvbuf(stderr", "_IONBF"],
-    "0008-layer-major-stage-guard.patch": ["staged <= u", "device_slot(rslot)", "stage_one(u)"],
 }
 
 

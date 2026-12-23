@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 
-/// The positional fields of a `DONE` line (unchanged from engine 0.1.3 through the pinned 0.1.90).
+/// The positional fields of a `DONE` line (unchanged from engine 0.1.3 through the pinned 0.1.92).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DoneInfo {
     /// Tokens generated for this request.
@@ -370,10 +370,10 @@ mod tests {
 
     #[test]
     fn info_and_ready() {
-        let EngineEvent::Info(m) = parse_line("INFO version=0.1.90 kv=int8\n") else {
+        let EngineEvent::Info(m) = parse_line("INFO version=0.1.92 kv=int8\n") else {
             panic!("info")
         };
-        assert_eq!(m["version"], "0.1.90");
+        assert_eq!(m["version"], "0.1.92");
         let EngineEvent::Ready {
             max_context,
             stop,

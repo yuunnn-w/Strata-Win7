@@ -633,5 +633,9 @@
   "unit.minutes": " 分钟",
   "unit.seconds": " 秒",
   "chat.ctxChip": "上下文 {used} / {ctx}",
-  "chat.ctxChipEmpty": "上下文 –"
+  "chat.ctxChipEmpty": "上下文 –",
+  "toast.apiKeySaved": "API key 已保存",
+  "toast.apiKeySavedHint": "仅保存在此浏览器中。",
+  "toast.apiKeyPageOnly": "API key 仅在本页生效",
+  "toast.apiKeyNoStore": "浏览器存储不可用，刷新后需重新输入。"
 }
