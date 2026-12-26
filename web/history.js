@@ -66,8 +66,10 @@
 
   // "today" | "yesterday" | "week" | "month" | "older", by calendar days back from now
   function groupKey(t, now = Date.now()) {
-    const days = Math.floor((now - t) / 86400000);
-    if (!days) return "today";
+    // Group by local calendar day, including 23-hour or 25-hour DST transitions.
+    const day = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+    const days = (day(new Date(now)) - day(new Date(t))) / 86400000;
+    if (days <= 0) return "today";
     if (days === 1) return "yesterday";
     if (days <= 7) return "week";
     if (days <= 30) return "month";
@@ -144,8 +146,12 @@
   // holds a nested one is dropped whole and a line that merely mentions the tag does not close it early
   function dropExportedBlocks(text) {
     const kept = [];
-    let open = 0;
+    let open = 0, fence = null;
     for (const line of String(text || "").split("\n")) {
+      if (!open) {
+        if (fence) { if (closesFence(line, fence)) fence = null; kept.push(line); continue; }
+        fence = fenceOf(line);
+      }
       const t = line.trim();
       if (open) {
         if (t.startsWith("<details")) open += 1;

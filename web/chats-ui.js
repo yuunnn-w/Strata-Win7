@@ -30,6 +30,7 @@ const chatStore = StrataChatStore.createChatStore({
     toast("warn", tr("store.title", "Chat list not saved"), kind === "memory"
       ? tr("store.memory", "This browser will not keep the chat list. It stays in memory until you close the page.")
       : kind === "quota" ? tr("store.quota", "This browser cannot keep more. The chats on the screen are still there.")
+      : kind === "conflict" ? tr("store.conflict", "This chat changed in another tab. Export this copy before reloading.")
       : tr("store.failed", "The chat list could not be saved. The chats on the screen are still there."), 6000);
   },
 });

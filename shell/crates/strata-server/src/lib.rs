@@ -13,4 +13,4 @@ pub mod routes;
 pub mod state;
 pub mod vision;
 
-pub const UPSTREAM_VERSION: &str = "0.2.40";
+pub const UPSTREAM_VERSION: &str = "0.2.44";

@@ -593,6 +593,7 @@
   "state.unloadedNote": "点“加载”可以重新载入，发一条消息也会。",
   "state.unloading": "正在卸载",
   "state.waiting": "等待请求",
+  "store.conflict": "此对话已在其他标签页中更改。请先导出当前副本再刷新页面。",
   "store.failed": "无法保存聊天列表。屏幕上的聊天仍在。",
   "store.memory": "此浏览器不会保存聊天列表。它只留在内存中，关闭页面后就没有了。",
   "store.quota": "此浏览器无法再保存更多内容。屏幕上的聊天仍在。",

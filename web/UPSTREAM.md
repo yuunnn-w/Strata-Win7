@@ -2,7 +2,7 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.40, commit `715c2c3b1d19d4b87b1a930e20a3286d25765d11`). The page is served by our Rust
+v0.2.44, commit `464a7bde8c67caf98a65a971fa8bc9856720941c`). The page is served by our Rust
 server at `/` and `/monitor.html`, with its assets under `/web/`.
 
 `web/` is maintained here rather than copied at build time. Each upstream update is read as a diff
@@ -24,6 +24,14 @@ readable against each other:
 - Chat: a completed, unchanged, tool-free reply's reasoning is replayed for the same model and
   effort, so the next prompt does not diverge from the resident cache. Replies from restored chats
   stay omitted: the replay map lives only in memory for the current session.
+- Saved chats (`chatstore.js`, synced to upstream v0.2.44): each write checks a per-record
+  revision marker inside its own transaction, so a second tab that changed the same chat gets a
+  conflict warning instead of silently overwriting it; a failed read closes the database and falls
+  back to memory instead of looking like an empty store; a version change in another tab closes
+  the old handle.
+- Saved chats (`history.js`): the list's date groups use local calendar days, so daylight-saving
+  23/25-hour days stay in the right group; importing an exported chat no longer drops a
+  `<details>` block that sits inside a fenced code block.
 
 ## What Strata-Win7 changes
 

@@ -8,13 +8,13 @@
 
 一个能在 Windows 7 SP1 x64 上跑的本地大模型推理服务：
 
-- 推理内核是上游开源项目 [Strata](https://github.com/Niko1221/Strata)（本包锁定 v0.2.40，
-  引擎 0.1.92）。本仓库用一组补丁让它能在 CUDA 11.4 + 驱动 474.11 + sm_75/sm_80/sm_86 上编译，
+- 推理内核是上游开源项目 [Strata](https://github.com/Niko1221/Strata)（本包锁定 v0.2.44，
+  引擎 0.1.96）。本仓库用一组补丁让它能在 CUDA 11.4 + 驱动 474.11 + sm_75/sm_80/sm_86 上编译，
   推理逻辑没有改动。
 - `strata-server.exe` 是外壳：OpenAI 兼容 API、对话页与监控页、托管引擎和图片编码器进程。
 - 模型固定为 Qwen4-35B-A3B：GSQ-RCO IQ3_S 权重 + Q8_0 的 PLE 表 + DFlash2 草稿模型 +
-  视觉编码器 `mmproj-BF16.gguf`（CPU 运行）。上游其他模型家族（如 Muse-Glimmer、DeepSeek-V4.1、Inkling、
-  NemoChonk）的代码没有编进来（`STRATA_BUILD_*` 全部显式 OFF），只认 Qwen4-35B-A3B 的权重。
+  视觉编码器 `mmproj-BF16.gguf`（CPU 运行）。上游其他模型家族（如 Hy4.1-Flash、Muse-Glimmer、DeepSeek-V4.1、
+  Inkling、NemoChonk）的代码没有编进来（`STRATA_BUILD_*` 全部显式 OFF），只认 Qwen4-35B-A3B 的权重。
 - 能力：256K 上下文（16 GB 档 512K）、KV 用 int8、PLE 从 SSD 直读不占内存、图片输入、
   多会话缓存与磁盘落盘、监控指标、内置调参 Agent。
 
@@ -22,7 +22,7 @@
 
 ```text
 strata-server.exe        外壳：HTTP、网页、进程管理
-strata-engine.exe        推理引擎（Strata 0.1.92，GGUF 路线，sm_75/sm_80/sm_86）
+strata-engine.exe        推理引擎（Strata 0.1.96，GGUF 路线，sm_75/sm_80/sm_86）
 strata-vision.exe        图片编码器（CPU）
 strata-device.exe        列出显卡用
 cudart64_110.dll cublas64_11.dll cublasLt64_11.dll   CUDA 11.4 运行库，必须和 exe 同目录
@@ -241,12 +241,14 @@ start-12g.bat
 | 启动失败或被自动回退 | 降 `max_context` 或 `spec`；`kv` 保持 `int8`；6g/8g 删掉 `vram_reserve_mib` 恢复自适应，12g/16g 调回默认预留 |
 | 不需要图片 | `vision.enabled = false` 且 `[engine] vision = false`（除非用户要求，默认别关） |
 
-上游 0.2.37 给 sm_86（RTX 30 / A4000）和 sm_75（RTX 20 / Quadro RTX）加了一批默认打开的内核开关，例如 sm_86 的
-`STRATA_ATTN_PF`、`STRATA_MMVQ_IL_86Q`、`STRATA_UC_SWZ` 和显存 ≤13 GiB 卡上的 `STRATA_ADAPT_FETCH=2`，以及
-W8A8 预填充权重缓存（最多 3072 MiB，但只在空闲显存扣掉这部分后还剩 3 GiB 以上时才分配，小显存卡不会因此超用）。
+上游 0.2.44（引擎 0.1.96）在 sm_86（RTX 30 / A4000）上默认打开一批内核开关，例如 `STRATA_RTX30_Q4=1`、
+`STRATA_KQP_CUDA=1`、`STRATA_ATTN_PF`、`STRATA_MMVQ_IL_86Q`、`STRATA_UC_SWZ`，显存 ≤13 GiB 的 sm_86/sm_89 默认
+`STRATA_ADAPT_FETCH=2`，以及 W8A8 预填充权重缓存（最多 3072 MiB，但只在空闲显存扣掉这部分后还剩 3 GiB 以上时才分配，小显存卡不会因此超用）。
+`STRATA_PF_GEMM_W8A8` 自 0.2.44 起在 sm_86 上不再默认开启（上游 #10804：自动开启会掉 128K 深上下文召回），其他卡型仍默认开。
+启动时默认走统一启动通道（`STRATA_UNIFIED_STARTUP`，一次整层读取同时填 GPU 缓存和内存补集），设 `"0"` 可退回旧流程对照。
 觉得升级后变慢或行为不对，可以在 `[engine.env]` 里设 `STRATA_DEFAULTS = "026"` 把这一组默认全部退回 0.2.6 的行为做对照，
 也可以用 `STRATA_PF_W8A8_CACHE = "0"` 单独关掉 W8A8 权重缓存。
-调参 Agent 可以直接改上面 §6.5 列出的 10 个白名单环境变量（`engine.env.STRATA_*`，值必须是字符串），其余环境变量手动改配置文件。
+调参 Agent 可以直接改上面 §6.5 列出的 11 个白名单环境变量（`engine.env.STRATA_*`，值必须是字符串），其余环境变量手动改配置文件。
 在 3060 12g（IQ3_S）上实测过把这套环境变量照搬进配置：`STRATA_PF_GEMM_W8A8=0` + `STRATA_RTX30_Q4=0` 会让 13K 预填充从约 1,727 掉到约 1,511 tok/s，
 只开三个 `STRATA_KQP_*` 会让解码均值从约 117 掉到 110 tok/s。所以默认四档不设这些覆盖，保持引擎默认。
 会话落盘文件带有引擎版本号：从旧版本引擎升上来后，`sessions/` 里旧版本写的会话不会复用（直接删掉旧文件即可）。
@@ -254,7 +256,7 @@ W8A8 预填充权重缓存（最多 3072 MiB，但只在空闲显存扣掉这部
 
 ### 6.5 安全边界
 
-- 工具能改的键共 73 项，机器可读列表与每项中文说明、范围、默认值见 `GET /api/agent/schema`
+- 工具能改的键共 74 项，机器可读列表与每项中文说明、范围、默认值见 `GET /api/agent/schema`
   （支持 `?q=关键词` 过滤查详细说明）。按用途分：
   - 投机解码与草稿（17 项）：`spec`、`draft`、`draft_conf`、`draft_cap`、`draft_tap`、`draft_fallback`、
     `draft_rule`、`draft_mtp_spec`、`draft_mtp_min_p`、`spec_min_p`、`mtp_max_t`、`mtp_hnorm`、
@@ -269,9 +271,10 @@ W8A8 预填充权重缓存（最多 3072 MiB，但只在空闲显存扣掉这部
     `rewind_keep`/`swap_block_mib`）、`conversation_spill_*`（`mib`/`persist`/`idle_s`）、
     `session_min_free_mib`、`session_save_reclaim`、`prompt_cache`、`prompt_cache_every`、
     `prompt_cache_tail`、`prompt_cache_spread`、`short_read`。
-  - 引擎环境变量（10 项，`engine.env.STRATA_*`）：`STRATA_ADAPT_FETCH`、`STRATA_PF_GEMM_W8A8`、
+  - 引擎环境变量（11 项，`engine.env.STRATA_*`）：`STRATA_ADAPT_FETCH`、`STRATA_PF_GEMM_W8A8`、
     `STRATA_PF_W8A8_CACHE`、`STRATA_RTX30_Q4`、`STRATA_KQP_CUDA`、`STRATA_KQP_CUDA_EXACT`、
-    `STRATA_KQP_PARALLEL`、`STRATA_DEFAULTS`、`STRATA_ADAPT_PROMPT_WARM`、`STRATA_PF_ALIAS`。
+    `STRATA_KQP_PARALLEL`、`STRATA_DEFAULTS`、`STRATA_ADAPT_PROMPT_WARM`、`STRATA_PF_ALIAS`、
+    `STRATA_UNIFIED_STARTUP`。
   - 视觉（5 项）：`engine.vision` 与 `vision` 的 `enabled`、`gpu`、`threads`、`max_tokens`。
   模型路径、草稿/pack 路径、`extra_args`、引擎程序、`kind`、端口、密钥、网页目录都不在白名单里。
 - 取值注意：`engine.env.*` 的值**必须是字符串**（例如 `"0"`、`"1"`、`"026"`），传给整数会报类型错误；
