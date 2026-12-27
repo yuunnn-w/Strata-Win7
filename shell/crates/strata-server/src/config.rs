@@ -247,6 +247,13 @@ impl EngineSection {
             } else {
                 format!("--{}", key.replace('_', "-"))
             };
+            // One slot is the engine's default; upstream warns that `--batch 1` is off and disables it.
+            let snake = key.trim_start_matches("--").replace('-', "_");
+            if matches!(snake.as_str(), "parallel" | "batch" | "slots")
+                && matches!(value, toml::Value::Integer(1))
+            {
+                continue;
+            }
             match value {
                 toml::Value::Boolean(true) => out.push(flag),
                 toml::Value::Boolean(false) => {}
@@ -396,6 +403,23 @@ model = "m.strata"
         assert!(!argv.iter().any(|a| a == "--kind"));
         assert!(argv.contains(&"--model".to_string()));
         assert_eq!(cfg.engine.kind.as_deref(), Some("q4lite"));
+    }
+
+    #[test]
+    fn single_slot_parallel_is_not_passed_to_the_engine() {
+        let mut cfg: FileConfig = toml::from_str("[engine]\nparallel = 1\nspec = 8\n").unwrap();
+        cfg.base_dir = PathBuf::from("D:/delivery");
+        let argv = cfg.engine_argv();
+        assert!(
+            !argv.iter().any(|a| a == "--parallel" || a == "--batch" || a == "--slots"),
+            "{argv:?}"
+        );
+        assert!(argv.contains(&"--spec".to_string()));
+
+        let cfg2: FileConfig = toml::from_str("[engine]\nparallel = 2\n").unwrap();
+        let argv2 = cfg2.engine_argv();
+        assert!(argv2.contains(&"--parallel".to_string()), "{argv2:?}");
+        assert!(argv2.contains(&"2".to_string()), "{argv2:?}");
     }
 
     #[test]

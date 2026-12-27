@@ -74,7 +74,7 @@ issue 开着且本次推送改了 patches/ UPSTREAM.lock tools/ assets/ .github/
 
 | 名称 | 含义 |
 |---|---|
-| `VERSION` | 外壳 + 补丁的版本，例如 `0.2.12` |
+| `VERSION` | 外壳 + 补丁的版本，例如 `0.2.13` |
 | `UPSTREAM.lock.product_version` | 上游产品版本，例如 `0.2.44` |
 | `UPSTREAM.lock.engine_version` | 上游引擎版本，例如 `0.1.96` |
 | release tag | `v<product_version>-win7.<run_number>` |
