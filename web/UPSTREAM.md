@@ -2,7 +2,7 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.44, commit `464a7bde8c67caf98a65a971fa8bc9856720941c`). The page is served by our Rust
+v0.2.46, commit `d49c2f150f108c169c270a435c21ba2a6b444217`). The page is served by our Rust
 server at `/` and `/monitor.html`, with its assets under `/web/`.
 
 `web/` is maintained here rather than copied at build time. Each upstream update is read as a diff
@@ -32,6 +32,24 @@ readable against each other:
 - Saved chats (`history.js`): the list's date groups use local calendar days, so daylight-saving
   23/25-hour days stay in the right group; importing an exported chat no longer drops a
   `<details>` block that sits inside a fenced code block.
+- Synced to upstream v0.2.46:
+  - `chatstore.js`: strict-durability writes, `restore`/`current` lookups for undo and conflict handling.
+  - `math.js`: code fences inside blockquotes and list items, and Markdown link reference definitions,
+    are no longer scanned for `$`.
+  - `preview.js`: links and areas are stripped from a preview document's `srcdoc`, so a blocked
+    navigation cannot replace the preview with a browser error page.
+  - `history.js`: framed Markdown export/import (`chatMarkdown`, `legacyMessages`); a legacy file whose
+    speakers are ambiguous is returned with `review` instead of guessed. Our duplicate-assistant-turn
+    filter in `cleanMessages` is kept.
+  - Chat (`app.js`, `chats-ui.js`): reference-style Markdown links and footnotes (`[label]: url`,
+    `[^n]: text`) with back-links; a code block still streaming shows its status ("Writing…" / "Partial")
+    and a copy-so-far label; a `length` finish reports the reply limit and an empty completed reply says
+    so; text attachments decode strictly (UTF-8 / UTF-16) and report a bad encoding; Qwen4 thinking
+    levels match this server (off / low / high / max → xhigh, medium folds into high, xhigh selects the
+    max button); "Save this chat as Markdown" uses the framed export with an option to include thinking
+    and tool inputs/results; importing an ambiguous legacy file opens a speaker review dialog.
+  - Not adopted: upstream's browser draft journal (`drafts.js`) and its tab-locked draft / conflict
+    machinery in `chats-ui.js`; this fork keeps its own simpler draft handling.
 
 ## What Strata-Win7 changes
 

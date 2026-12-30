@@ -11,7 +11,7 @@ Why: GetSystemCpuSetInformation and GetThreadSelectedCpuSets/SetThreadSelectedCp
 Remove-When: the engine drops the CPU Sets path, or Windows 7 support is dropped.
 
 diff --git a/engine/include/strata/hy4flash_gguf/cpu/pool.hpp b/engine/include/strata/hy4flash_gguf/cpu/pool.hpp
-index 395f9ac55..371846a43 100644
+index 1cdd10102..7979d00b0 100644
 --- a/engine/include/strata/hy4flash_gguf/cpu/pool.hpp
 +++ b/engine/include/strata/hy4flash_gguf/cpu/pool.hpp
 @@ -162,6 +162,11 @@ std::vector<int> physical_cores(bool skip_first, PoolAffinity affinity = PoolAff
@@ -40,11 +40,11 @@ index 395f9ac55..371846a43 100644
 +bool current_thread_cpu_sets(std::vector<unsigned long>& ids);
 +bool set_current_thread_cpu_sets(const std::vector<unsigned long>& ids);
 +
- /// STRATA_NUMA_SPLIT's decision for a pool (see `ExpertPool`'s NodeSync).  `1` splits on the real NUMA nodes of
- /// the pinned threads (Linux, exactly 2 nodes); `test` splits by thread index (thread j -> slice j % 2) with no real
- /// node, for the parity test.
+ /// Plan 3 R1: true when pinning engine service threads (async_loop, cpu_loop, window_loop, window_cpu_loop,
+ /// peer_loop) is safe and enabled. Checks STRATA_HY4_FLASH_PIN_THREADS (explicit 0/1 override) and
+ /// automatically disables pinning inside Linux cgroup CPU-quota containers where pinning hurts scheduling.
 diff --git a/engine/include/strata/kernels/cpu/pool.hpp b/engine/include/strata/kernels/cpu/pool.hpp
-index 652f99f1b..64e201f28 100644
+index 3148bdb84..c4a2ecd18 100644
 --- a/engine/include/strata/kernels/cpu/pool.hpp
 +++ b/engine/include/strata/kernels/cpu/pool.hpp
 @@ -164,6 +164,11 @@ std::vector<int> physical_cores(bool skip_first, PoolAffinity affinity = PoolAff
@@ -77,7 +77,7 @@ index 652f99f1b..64e201f28 100644
  /// the pinned threads (Linux, exactly 2 nodes); `test` splits by thread index (thread j -> slice j % 2) with no real
  /// node, for the parity test.
 diff --git a/engine/src/hy4flash_gguf/cpu/pool.cpp b/engine/src/hy4flash_gguf/cpu/pool.cpp
-index c8f69a2f7..552acb9e6 100644
+index 01d3c07f6..6c8fc146b 100644
 --- a/engine/src/hy4flash_gguf/cpu/pool.cpp
 +++ b/engine/src/hy4flash_gguf/cpu/pool.cpp
 @@ -646,13 +646,29 @@ ThreadAffinity pin_current_thread(int core) {
@@ -165,9 +165,9 @@ index c8f69a2f7..552acb9e6 100644
 +#endif
 +}
 +
- namespace {
- std::atomic<const ExpertPool*> g_diag_pool{nullptr};
- void diag_active_pool(std::FILE* f) {
+ bool should_pin_service_threads() {
+     if (const char* env = std::getenv("STRATA_HY4_FLASH_PIN_THREADS")) {
+         return std::atoi(env) != 0;
 diff --git a/engine/src/hy4flash_gguf/cpu/pool_affinity_win.hpp b/engine/src/hy4flash_gguf/cpu/pool_affinity_win.hpp
 index a7dbf93e6..60977bb01 100644
 --- a/engine/src/hy4flash_gguf/cpu/pool_affinity_win.hpp
@@ -302,10 +302,10 @@ index a7dbf93e6..60977bb01 100644
  }  // namespace strata::hy4_flash::cpu::detail
  #endif
 diff --git a/engine/src/kernels/cpu/pool.cpp b/engine/src/kernels/cpu/pool.cpp
-index 9ece7a05d..d81c25336 100644
+index a463f1120..d290ee0d7 100644
 --- a/engine/src/kernels/cpu/pool.cpp
 +++ b/engine/src/kernels/cpu/pool.cpp
-@@ -733,13 +733,29 @@ ThreadAffinity pin_current_thread(int core) {
+@@ -734,13 +734,29 @@ ThreadAffinity pin_current_thread(int core) {
      if (core < 0) return {};
  #if defined(_WIN32)
      ThreadAffinity previous;
@@ -339,7 +339,7 @@ index 9ece7a05d..d81c25336 100644
      previous.valid = true;
      return previous;
  #else
-@@ -758,10 +774,18 @@ ThreadAffinity pin_current_thread(int core) {
+@@ -759,10 +775,18 @@ ThreadAffinity pin_current_thread(int core) {
  void restore_thread_affinity(const ThreadAffinity& previous) {
      if (!previous.valid) return;
  #if defined(_WIN32)
@@ -360,7 +360,7 @@ index 9ece7a05d..d81c25336 100644
          std::fprintf(stderr, "strata cpu pool: host CPU Set restoration failed: %lu\n",
                       (unsigned long) GetLastError());
  #else
-@@ -771,6 +795,32 @@ void restore_thread_affinity(const ThreadAffinity& previous) {
+@@ -772,6 +796,32 @@ void restore_thread_affinity(const ThreadAffinity& previous) {
  #endif
  }
  
@@ -551,10 +551,10 @@ index 6f0e40202..35e71a320 100644
  }  // namespace strata::kernels::cpu::detail
  #endif
 diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
-index 6aedc6fcc..d3f792989 100644
+index 9a40c87de..15c5e89c9 100644
 --- a/engine/src/program/generate.cpp
 +++ b/engine/src/program/generate.cpp
-@@ -30712,14 +30712,8 @@ int main(int argc, char** argv) {
+@@ -32829,14 +32829,8 @@ int main(int argc, char** argv) {
                      static const bool conc_on_host = ::strata::program::RuntimeConfig::value("STRATA_TEST_CONC_ON_HOST_CPU") != nullptr;
                      std::vector<ULONG> host_cpu_sets;
                      if (conc_on_host) {
@@ -571,7 +571,7 @@ index 6aedc6fcc..d3f792989 100644
                          static bool said = false;
                          if (!said) {
                              said = true;
-@@ -30739,10 +30733,10 @@ int main(int argc, char** argv) {
+@@ -32856,10 +32850,10 @@ int main(int argc, char** argv) {
                      auto conc_thread_cpus = [&] {
                          strata::aux_cpus::pin_current_thread();
  #if defined(_WIN32)

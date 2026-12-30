@@ -27,10 +27,10 @@ index bc79ff5c5..491847a98 100644
          map_sub[0] = par2;
          for (int v = 1; v < sub.T && n_pool < kPoolMax; ++v) {
 diff --git a/engine/src/core/pinned.cu b/engine/src/core/pinned.cu
-index 5795ecb4e..20570a0b3 100644
+index 151aaee7c..58fe88241 100644
 --- a/engine/src/core/pinned.cu
 +++ b/engine/src/core/pinned.cu
-@@ -888,8 +888,8 @@ void place_arena_numa_slices_win(void* base, uint64_t bytes, std::string& note)
+@@ -904,8 +904,8 @@ void place_arena_numa_slices_win(void* base, uint64_t bytes, std::string& note)
      }
      const char* extra_nodes = topo.nodes_seen > 2 ? "; more nodes seen, 0 and 1 placed" : "";
      const auto t0 = std::chrono::steady_clock::now();
@@ -41,7 +41,7 @@ index 5795ecb4e..20570a0b3 100644
      std::atomic<int> pin_failures = 0;   // touchers that could not be pinned to their node's group
      std::vector<std::thread> th;
      th.reserve(2 * kWorkersPerNode);
-@@ -973,8 +973,8 @@ void place_arena_numa_slices(void* base, uint64_t bytes, std::string& note) {
+@@ -989,8 +989,8 @@ void place_arena_numa_slices(void* base, uint64_t bytes, std::string& note) {
      }
      if (node_cpus[0].empty() || node_cpus[1].empty()) return;
      const auto t0 = std::chrono::steady_clock::now();
@@ -53,7 +53,7 @@ index 5795ecb4e..20570a0b3 100644
      th.reserve(2 * kWorkersPerNode);
      for (int k = 0; k < 2; ++k) {
 diff --git a/engine/src/kernels/cuda/dense_i8_tc.cu b/engine/src/kernels/cuda/dense_i8_tc.cu
-index 11af2ba0b..11b4c5b15 100644
+index 2d427da1c..fa84dfe5f 100644
 --- a/engine/src/kernels/cuda/dense_i8_tc.cu
 +++ b/engine/src/kernels/cuda/dense_i8_tc.cu
 @@ -6057,7 +6057,7 @@ __global__ void __launch_bounds__(TW * 256, (TW == 1 && NTILES <= 2) ? 2 : 1) de
@@ -66,10 +66,10 @@ index 11af2ba0b..11b4c5b15 100644
      constexpr int BN = TW * BN_W;
      constexpr int XBUFS = (KMODE == 2) ? 2 : 1;
 diff --git a/engine/src/kernels/cuda/iq_kernels.cu b/engine/src/kernels/cuda/iq_kernels.cu
-index 66520dea0..f583d669d 100644
+index 4d71d5568..bb00f8d95 100644
 --- a/engine/src/kernels/cuda/iq_kernels.cu
 +++ b/engine/src/kernels/cuda/iq_kernels.cu
-@@ -4689,6 +4689,13 @@ __global__ void __launch_bounds__(256) s26_gu_l_kernel(const unsigned long long*
+@@ -4964,6 +4964,13 @@ __global__ void __launch_bounds__(256) s26_gu_l_kernel(const unsigned long long*
  
  constexpr int S26_HMAX = 640 / 32;    // q8_1 blocks of one SwiGLU row (n_ff 640)
  
@@ -83,7 +83,7 @@ index 66520dea0..f583d669d 100644
  template<bool LX, int RPW, bool SL = false, bool TS = false, int BAL = 0>
  __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                           const int32_t* __restrict__ grp_start,
-@@ -4735,11 +4742,13 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
+@@ -5018,11 +5025,13 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
          if constexpr (BAL > 0) {   // S26: 5 items per lane instead of 8 / 4, in BAL groups (loads first)
              constexpr int NI = 2 * S26_HMAX, IT = RPW * NI / 32;
              static_assert(RPW * NI % 32 == 0, "whole steps");
@@ -101,7 +101,7 @@ index 66520dea0..f583d669d 100644
                      using B = S26Bal<G0 + J, NI, RPW>;
                      hh[J] = B::QB != B::QA && lane >= B::THR;
                      kk[J] = B::P0 + lane - (hh[J] ? B::QB : B::QA) * NI;
-@@ -4748,6 +4757,7 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
+@@ -5031,6 +5040,7 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
                      else w[J] = Split<20>::load(rp, kk[J] / 2, 2 * (kk[J] % 2));
                  }(), ...);
                  ([&] {
@@ -109,7 +109,7 @@ index 66520dea0..f583d669d 100644
                      using B = S26Bal<G0 + J, NI, RPW>;
  #pragma unroll
                      for (int c = 0; c < GRP_NC; ++c)
-@@ -4758,9 +4768,13 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
+@@ -5041,9 +5051,13 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
                  }(), ...);
              };
              constexpr int G = (IT + BAL - 1) / BAL;
@@ -126,20 +126,20 @@ index 66520dea0..f583d669d 100644
          } else
          for (int k = lane; k < nb * 2; k += 32) {
              const int kbx = k / 2, iqs = 2 * (k % 2);
-@@ -7241,7 +7255,7 @@ __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long
+@@ -7608,7 +7622,7 @@ __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long
      using F = Fmt<TD>;
      static_assert(NT == 256 || (NT == 512 && (TD == 8 || TD == 12 || TD == 13 || TD == 14 || TD == 21)));
      constexpr int kWarps = NT / 32;
 -    constexpr bool kStageSplit = (TD == 16 || TD == 17 || TD == 18 || TD == 21 || TD == 22);
 +    static constexpr bool kStageSplit = (TD == 16 || TD == 17 || TD == 18 || TD == 21 || TD == 22);
+     constexpr bool kLoadFast = kStageSplit || (TD == 40 && NVFP4_FAST);
  #if STRATA_IQ_W32
      constexpr int kGridN = (TD == 22) ? 2048 : (TD == 17) ? 1024 : (TD == 16 || TD == 21) ? 512 : (TD == 18) ? 256 : 1;
- #else
 diff --git a/engine/src/kernels/cuda/q8_tc_exact_v2.cuh b/engine/src/kernels/cuda/q8_tc_exact_v2.cuh
-index 00fedfe68..1d3cd215c 100644
+index 701f23c6a..b5739d90f 100644
 --- a/engine/src/kernels/cuda/q8_tc_exact_v2.cuh
 +++ b/engine/src/kernels/cuda/q8_tc_exact_v2.cuh
-@@ -118,7 +118,7 @@ q8_0_tc_exact_v2_kernel(const uint8_t* __restrict__ w0, float* y0, int n0, int b
+@@ -1053,7 +1053,7 @@ q8_0_tc_exact_v2_kernel(const uint8_t* __restrict__ w0, float* y0, int n0, int b
      }
  
      static_assert(ExactK == 0 || (BM == 16 && TW == 2 && (ExactK == 2048 || ExactK == 4096 || ExactK == 8192)));
@@ -149,10 +149,10 @@ index 00fedfe68..1d3cd215c 100644
      const size_t w_rbytes = size_t(chunks) * size_t(kSubChunkWBytes);
      const size_t x_rbytes = size_t(chunks) * size_t(kSubChunkXBytes);
 diff --git a/engine/src/prefill/kernels.cu b/engine/src/prefill/kernels.cu
-index 2de631633..bcbd82839 100644
+index dce36dc3c..3de00b8ae 100644
 --- a/engine/src/prefill/kernels.cu
 +++ b/engine/src/prefill/kernels.cu
-@@ -523,9 +523,9 @@ __global__ void __launch_bounds__(256, 4) gr_write_norm_rs_tok_kernel(
+@@ -528,9 +528,9 @@ __global__ void __launch_bounds__(256, 4) gr_write_norm_rs_tok_kernel(
      pf_lds_barrier();
  
  #if defined(__GFX12__)
@@ -165,10 +165,10 @@ index 2de631633..bcbd82839 100644
      float4 bo_v[GRW_PER4];
      if constexpr (FUSE_COMBINE) {
 diff --git a/engine/src/prefill/moe_fused_iq.cu b/engine/src/prefill/moe_fused_iq.cu
-index 5553adf4b..2d7b70e29 100644
+index 44ebe8134..dad4247f1 100644
 --- a/engine/src/prefill/moe_fused_iq.cu
 +++ b/engine/src/prefill/moe_fused_iq.cu
-@@ -1258,12 +1258,20 @@ __device__ __forceinline__ void down_epilogue_coalesced(uint8_t* __restrict__ sm
+@@ -1264,12 +1264,20 @@ __device__ __forceinline__ void down_epilogue_coalesced(uint8_t* __restrict__ sm
  }
  #endif
  
@@ -190,7 +190,7 @@ index 5553adf4b..2d7b70e29 100644
  #include "moe_fused_iq_body.inc"
  }
  
-@@ -1274,8 +1282,8 @@ template <int WT, bool GU>
+@@ -1280,8 +1288,8 @@ template <int WT, bool GU>
  __global__ void __launch_bounds__(THREADS, 1)
  queued_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_t* __restrict__ act,
                const int32_t* __restrict__ src, uint8_t* __restrict__ out, float* __restrict__ dm) {
@@ -201,7 +201,7 @@ index 5553adf4b..2d7b70e29 100644
  #include "moe_fused_iq_body.inc"
  }
  
-@@ -1283,20 +1291,20 @@ template<int WT, bool GU, int Choice=2, int WW=2, int NT=Choice==4 ? 256 : 512,
+@@ -1289,20 +1297,20 @@ template<int WT, bool GU, int Choice=2, int WW=2, int NT=Choice==4 ? 256 : 512,
  __global__ void __launch_bounds__(NT, (Choice==1 || Choice==4) ? 2 : 1)
  whole_stage_kernel(const Batch b,const NativeGeom geo,const Tables tb,const uint8_t* __restrict__ act,
           const int32_t* __restrict__ src,uint8_t* __restrict__ out,float* __restrict__ dm) {
@@ -230,7 +230,7 @@ index 5553adf4b..2d7b70e29 100644
  #include "moe_fused_iq_body.inc"
  }
  #endif
-@@ -1358,7 +1366,7 @@ native_ws_kernel(const WideBatch b, const NativeGeom geo, const Tables tb, const
+@@ -1364,7 +1372,7 @@ native_ws_kernel(const WideBatch b, const NativeGeom geo, const Tables tb, const
      constexpr int ACT_LD = NS * AB;
      constexpr int BS = block_bytes(WT);
      constexpr int WT_BYTES = WR * WLDH, ACT_STAGE = TR * AB;
@@ -239,7 +239,7 @@ index 5553adf4b..2d7b70e29 100644
      extern __shared__ __align__(16) uint8_t smem[];
      uint8_t* wt = smem;                                         // [SLOTS][WR][WLDH] F16 weights
      uint8_t* stages = smem + WS_SLOTS * WS_KS * WT_BYTES;       // [SLOTS * KS][TR][AB] activations
-@@ -3773,7 +3781,7 @@ void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Ta
+@@ -3828,7 +3836,7 @@ void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Ta
              // place_kernel has finished using fill. No consumer reads it after placement.
              if constexpr (T == T_Q5_K || (!GU && T == T_Q6_K)) {
                  if (grid == 170) {
@@ -248,7 +248,7 @@ index 5553adf4b..2d7b70e29 100644
                        ? 2*128*(64+16)+128*(2*80+4)+2*128*224
                        : 2*128*96+128*(3*80+4)+2*128*176;
                      static_assert(bytes<=101376 && 18432<=2*128*(64+16));
-@@ -3802,7 +3810,7 @@ void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Ta
+@@ -3857,7 +3865,7 @@ void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Ta
          }
          if (ww == 2 && schedule.routed_queue) {
              // A specialized kernel needs its own opt-in shared-memory limit.
@@ -345,10 +345,10 @@ index 25f811aae..fbc497ffd 100644
          constexpr bool COALESCED_EP = false;
  #endif
 diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
-index bbb2e6eda..67bac0528 100644
+index b6fbe2a4d..ae79e1805 100644
 --- a/engine/src/prefill/prefill.cpp
 +++ b/engine/src/prefill/prefill.cpp
-@@ -12222,7 +12222,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
+@@ -13025,7 +13025,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
          if (m.src == nullptr || !pf_on) return true;
          std::vector<Stager::Job> js;
          const bool pdirect = false;   // (STRATA_PREFILL_DIRECT, #1670's other commit, is not ported)

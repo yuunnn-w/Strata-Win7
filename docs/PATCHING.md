@@ -32,7 +32,7 @@ Why: 不改会怎样
 Remove-When: 上游满足什么条件时可以删掉
 ```
 
-## 3. 现在的七个补丁
+## 3. 现在的六个补丁
 
 ### 0001-cuda11-api-compat
 
@@ -96,18 +96,15 @@ nvcc 11.4 没有 C++20，另外它对 lambda 里引用函数作用域的 `conste
 的桩也按不可用处理；CPU Sets 选择被拒绝时同样退回处理器组亲和性，不会让宿主线程留在原地。
 `STRATA_WIN7_CPU_AFFINITY=0` 可以整体关掉。
 
-### 0006-q4lite-cuda11
-
-`.strata` 引擎 `strata-q4-lite` 是另一个 C++20 工程，不在交付范围内，但补丁保留，
-让它在 CUDA 11.4 / MSVC 19.29 下也能编出来（`fp8_soft.hpp` 顶替 11.8 才有的 `<cuda_fp8.h>`、
-函数内定义的 `St`/`Sl` 提到命名空间作用域、给宿主编译器 `/FI` 注入兼容头、补 `/EHsc`）。
-
 ### 0007-unbuffered-engine-stderr
 
 引擎的 `main` 本来就把 `stdout` 设成无缓冲（崩溃前的那些行不能丢）。`stderr` 在 MSVC 下一旦是
 管道就会块缓冲：服务器把引擎的 stderr 接成管道写进 `logs/engine.log`，于是监控页的会话缓存计数、
 调参工具在启动失败时读的日志尾巴都会滞后几 KB 的日志。补丁在同一个位置补上
 `std::setvbuf(stderr, nullptr, _IONBF, 0)`，理由与上游那行 `stdout` 完全相同，不加平台分支。
+
+已退役：`0006-q4lite-cuda11`。上游 v0.2.45 退役了独立的 `strata-q4-lite` 引擎（`.strata` 和 Qwen4 GGUF 统一走主引擎），
+它修的 `q4_qsa_bw.cu` / `q4_serve_batch.hpp` 文件已不存在，补丁随之删除。
 
 ## 4. 不算补丁的东西
 

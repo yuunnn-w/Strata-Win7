@@ -110,10 +110,10 @@ index 000000000..1a3e98120
 +
 +#endif  // CUDA < 12.0
 diff --git a/engine/include/strata/kernels/kv_fp8.hpp b/engine/include/strata/kernels/kv_fp8.hpp
-index ad0ac7fb4..372912c31 100644
+index d6364801d..0065204cb 100644
 --- a/engine/include/strata/kernels/kv_fp8.hpp
 +++ b/engine/include/strata/kernels/kv_fp8.hpp
-@@ -18,8 +18,10 @@
+@@ -21,8 +21,10 @@
  
  #if defined(__CUDACC__) && !defined(__HIPCC__)
  #include <cuda_fp16.h>
@@ -124,7 +124,7 @@ index ad0ac7fb4..372912c31 100644
  
  #if defined(__HIPCC__)
  #define STRATA_KVF8_MEMCPY __builtin_memcpy   // clang HIP with the MSVC STL (Windows): std::memcpy is host-only inside a __host__ __device__ function
-@@ -52,7 +54,7 @@ inline constexpr float kKvFp8Max = 448.0f;
+@@ -55,7 +57,7 @@ inline constexpr float kKvFp8Max = 448.0f;
  
  /// E4M3 byte -> float (exact).  Codes 0x7F / 0xFF (NaN) are never written; they would decode to 480.
  STRATA_KVF8_HD float kv_fp8_to_f32(uint8_t c) {
@@ -133,7 +133,7 @@ index ad0ac7fb4..372912c31 100644
      return __half2float(static_cast<__half>(__nv_cvt_fp8_to_halfraw(static_cast<__nv_fp8_storage_t>(c), __NV_E4M3)));
  #else
      const uint32_t mag = (uint32_t) (c & 0x7F);
-@@ -71,7 +73,7 @@ STRATA_KVF8_HD float kv_fp8_to_f32(uint8_t c) {
+@@ -74,7 +76,7 @@ STRATA_KVF8_HD float kv_fp8_to_f32(uint8_t c) {
  
  /// float -> E4M3 byte, round to nearest even, saturating at +-448 (NaN -> 0).
  STRATA_KVF8_HD uint8_t kv_fp8_from_f32(float x) {
@@ -142,7 +142,7 @@ index ad0ac7fb4..372912c31 100644
      if (!(x == x) || x == 0.0f) return 0;
      return static_cast<uint8_t>(__nv_cvt_float_to_fp8(x, __NV_SATFINITE, __NV_E4M3));
  #else
-@@ -99,7 +101,12 @@ STRATA_KVF8_HD uint8_t kv_fp8_from_f32(float x) {
+@@ -102,7 +104,12 @@ STRATA_KVF8_HD uint8_t kv_fp8_from_f32(float x) {
  #if defined(__CUDACC__) && !defined(__HIPCC__)
  /// Two packed E4M3 bytes (low byte -> .x, high byte -> .y) -> exact __half2 via Ada+ hardware cvt.
  __device__ __forceinline__ __half2 kv_fp8x2_to_half2(uint16_t pair) {
@@ -190,7 +190,7 @@ index 51af14052..29be3be84 100644
      return uint16_t((u+0x7fffu+((u>>16)&1u))>>16);
  #else
 diff --git a/engine/src/core/dflash2.cpp b/engine/src/core/dflash2.cpp
-index 03a91f261..8ea923824 100644
+index d1cb13650..522c360e7 100644
 --- a/engine/src/core/dflash2.cpp
 +++ b/engine/src/core/dflash2.cpp
 @@ -1,5 +1,6 @@
@@ -213,7 +213,7 @@ index 4f829d577..4dac87a4f 100644
  #include <cuda.h>   // #533: the virtual memory management types (the functions come through the runtime's entry points)
  #endif
 diff --git a/engine/src/core/mtp.cpp b/engine/src/core/mtp.cpp
-index 0b45199dd..c25d8b08c 100644
+index 09d37bdb2..5457d2e86 100644
 --- a/engine/src/core/mtp.cpp
 +++ b/engine/src/core/mtp.cpp
 @@ -1,6 +1,7 @@
@@ -256,18 +256,18 @@ index 565de513e..952a3aa06 100644
  #include "strata/core/vmm.hpp"
  #include "strata/kernels/mrope.hpp"
 diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
-index 1d22b3956..2c427ef84 100644
+index 34cf10647..eef86db71 100644
 --- a/engine/src/core/verify.cpp
 +++ b/engine/src/core/verify.cpp
-@@ -18,6 +18,7 @@
- #include "strata/core/doorbell_res.hpp"
+@@ -17,6 +17,7 @@
  #include "strata/kernels/gfx_arch.hpp"
+ #include "strata/kernels/mmvq_wide_exact.hpp"
  #include "strata/core/verify.hpp"
 +#include <strata/cuda/cuda11_compat.hpp>
  #include "strata/core/r9700_q4.hpp"
  #include "strata/core/kqp_parallel.hpp"
  #include "strata/core/r9700_q4_draft.hpp"
-@@ -6109,7 +6110,9 @@ bool Verifier::capture(int T, std::string& err) {
+@@ -6275,7 +6276,9 @@ bool Verifier::capture(int T, std::string& err) {
  #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
      if (graph_prio_on()) {   // STRATA_GRAPH_PRIO: the nodes run at their own (captured or repaired) priorities
          apply_node_priorities(graph, T);
@@ -277,7 +277,7 @@ index 1d22b3956..2c427ef84 100644
      }
  #endif
  #if defined(STRATA_USE_HIP)
-@@ -9029,7 +9032,8 @@ void Verifier::note_prio_tail(cudaStream_t on, int prio) {
+@@ -9300,7 +9303,8 @@ void Verifier::note_prio_tail(cudaStream_t on, int prio) {
  // capture copied none from the streams (design 1's R1: some drivers read back 0 everywhere), each priority stream's
  // nodes are found by walking its noted tails back to the noted forks and the attribute is set per node.
  void Verifier::apply_node_priorities(cudaGraph_t graph, int T) {
@@ -288,7 +288,7 @@ index 1d22b3956..2c427ef84 100644
      if (cudaDeviceGetStreamPriorityRange(&lo, &hi) != cudaSuccess) { (void) cudaGetLastError(); return; }
      auto histogram = [&](std::map<int, int>& h) {
 diff --git a/engine/src/core/vmm.cpp b/engine/src/core/vmm.cpp
-index 9c46caeda..537460de5 100644
+index 9cac0ab1f..4919b0a14 100644
 --- a/engine/src/core/vmm.cpp
 +++ b/engine/src/core/vmm.cpp
 @@ -3,6 +3,7 @@
@@ -300,10 +300,10 @@ index 9c46caeda..537460de5 100644
  #include <mutex>
  
 diff --git a/engine/src/kernels/cuda/fused_gr.cu b/engine/src/kernels/cuda/fused_gr.cu
-index f20014c9a..19e0b3d76 100644
+index f8573911a..6b582a973 100644
 --- a/engine/src/kernels/cuda/fused_gr.cu
 +++ b/engine/src/kernels/cuda/fused_gr.cu
-@@ -6090,7 +6090,7 @@ template <int K, int PF>
+@@ -6340,7 +6340,7 @@ template <int K, int PF>
  static void gr_down_pf_launch(const GrMulti& m, float* part, float* ssg, cudaStream_t st) {
      constexpr size_t sm = (size_t) K * N * sizeof(float);
      static bool done[64] = {};
@@ -312,7 +312,7 @@ index f20014c9a..19e0b3d76 100644
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, 1, PF>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sm);
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, 1, PF>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
      });
-@@ -6122,7 +6122,7 @@ template <int K, int R2V>
+@@ -6372,7 +6372,7 @@ template <int K, int R2V>
  static void gr_down_rb_launch(const GrMulti& m, float* part, float* ssg, cudaStream_t st) {
      constexpr size_t sm = (size_t) K * N * sizeof(float);
      static bool done[64] = {};
@@ -321,7 +321,7 @@ index f20014c9a..19e0b3d76 100644
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, R2V, 0, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sm);
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, R2V, 0, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
      });
-@@ -11533,7 +11533,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
+@@ -14724,7 +14724,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
      constexpr size_t down_smem = kDownDynXn ? (size_t) D * 4 : 0;
      if (kDownDynXn) {
          static bool done[64] = {};   // the attribute belongs to each device, not the process (a layer split runs this on several cards)
@@ -331,10 +331,10 @@ index f20014c9a..19e0b3d76 100644
              cudaFuncSetAttribute(gr_down_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) down_smem);
          });
 diff --git a/engine/src/kernels/cuda/qsa_decode_attn.cu b/engine/src/kernels/cuda/qsa_decode_attn.cu
-index 2831e71f9..5095030e0 100644
+index 4fc5dcb43..a1ce70478 100644
 --- a/engine/src/kernels/cuda/qsa_decode_attn.cu
 +++ b/engine/src/kernels/cuda/qsa_decode_attn.cu
-@@ -430,7 +430,8 @@ __device__ __forceinline__ QsaAttnPools unpack_attn_slot(const QsaAttnSlotPtrs&
+@@ -442,7 +442,8 @@ __device__ __forceinline__ QsaAttnPools unpack_attn_slot(const QsaAttnSlotPtrs&
      else { p.k_q = (const int8_t*) x.k; p.v_q4 = (const uint8_t*) x.v; p.k_scale = x.ks; }
      return p;
  }
@@ -345,7 +345,7 @@ index 2831e71f9..5095030e0 100644
  #else
  #define STRATA_ATTN_GRID_CONSTANT const __grid_constant__
 diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cuda/qsa_prompt_attn.cu
-index fc8ecb696..d1ebe8706 100644
+index e5801bff5..dd171e829 100644
 --- a/engine/src/kernels/cuda/qsa_prompt_attn.cu
 +++ b/engine/src/kernels/cuda/qsa_prompt_attn.cu
 @@ -231,7 +231,7 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __res

@@ -114,7 +114,7 @@
   "image_generation": false,
   "thinking": true,
   "engine": {"mode": "gguf", "state": "ready", "ready": true, "context": 262144,
-             "queue_depth": 0, "version": "0.2.44", "last_error": null, "gen": 1,
+             "queue_depth": 0, "version": "0.2.46", "last_error": null, "gen": 1,
              "expert_slots": 4801, "experts": 10240, "expert_cache_mib": 5865,
              "vram_free_mib": 1147, "spec": 8, "mtp_max": 8, "lookup": 3},
   "vision": {"enabled": true, "reader": "cpu", "mmproj": "mmproj-BF16.gguf", "gpu": false},
@@ -198,7 +198,7 @@ enabled = true      # false 时所有 /api/agent/* 返回 404
 |---|---|
 | `GET /api/agent/status` | `restarting`、引擎状态与 `INFO`、运行期的 ctx / parallel / vision、配置路径与 `hash`、完整指标 |
 | `GET /api/agent/config` | 配置全文 `text`、路径、`hash`（apply 时作为 `expected_hash`）、解析出的 `values`、是否存在 last-good |
-| `GET /api/agent/schema?q=` | 74 个可调项：`path` / `kind` / `unit` / `default` / `brief` / `zh` / `en` / `note` / `current`。可选 `?q=词` 按 path 或中文说明子串过滤；响应带 `query` 与 `total`（总白名单数） |
+| `GET /api/agent/schema?q=` | 82 个可调项：`path` / `kind` / `unit` / `default` / `brief` / `zh` / `en` / `note` / `current`。可选 `?q=词` 按 path 或中文说明子串过滤；响应带 `query` 与 `total`（总白名单数） |
 | `GET /api/agent/performance` | 最近请求、累计值、`live` |
 | `GET /api/agent/log?max_lines=N` | 引擎日志尾部（只读最后 256 KB，默认 120 行，最多 500） |
 | `GET /api/agent/last_report` | 最近一次写操作的报告与 `phase`（`stopping` / `starting` / `rolling_back`） |
@@ -219,7 +219,7 @@ enabled = true      # false 时所有 /api/agent/* 返回 404
 （`expected_hash` 与当前文件不符，报告里带 `current_hash`）、`busy`（409）、`forbidden`（403）、
 `no_config` / `no_backup`、`fatal`（500）。
 
-可改的键共 74 项（完整机器可读列表与每项 `zh`/`note` 用 `GET /api/agent/schema` 获取）：
+可改的键共 82 项（完整机器可读列表与每项 `zh`/`note` 用 `GET /api/agent/schema` 获取）：
 
 ```text
 engine（投机与草稿）：  spec draft draft_conf draft_cap draft_tap draft_fallback draft_rule draft_mtp_spec draft_mtp_min_p spec_min_p mtp_max_t mtp_hnorm suffix_draft lookup_chain lookup_chain_min lookup_max_t spec_long_ctx
@@ -227,7 +227,7 @@ engine（并发/KV/显存）： parallel max_context kv kv_resident kv_grow vram
 engine（专家/CPU/内存）：expert_cache ple_io expert_cache_per_layer pcie_frac cpu_experts adapt_min_gain adapt_swaps adapt_every adapt_async pool_workers pool_tasks pool_affinity host_core
 engine（预填充）：     prefill prefill_head_alias
 engine（会话与落盘）：  conversation_cache_mib conversation_cache_slots conversation_cache_min_tokens conversation_cache_min_free_mib conversation_cache_park_gain conversation_cache_rewind_keep conversation_cache_swap_block_mib conversation_spill_mib conversation_spill_persist conversation_spill_idle_s session_min_free_mib session_save_reclaim prompt_cache prompt_cache_every prompt_cache_tail prompt_cache_spread short_read
-engine（环境变量，键前缀 env.）：engine.env.STRATA_ADAPT_FETCH engine.env.STRATA_PF_GEMM_W8A8 engine.env.STRATA_PF_W8A8_CACHE engine.env.STRATA_RTX30_Q4 engine.env.STRATA_KQP_CUDA engine.env.STRATA_KQP_CUDA_EXACT engine.env.STRATA_KQP_PARALLEL engine.env.STRATA_DEFAULTS engine.env.STRATA_ADAPT_PROMPT_WARM engine.env.STRATA_PF_ALIAS engine.env.STRATA_UNIFIED_STARTUP
+engine（环境变量，键前缀 env.）：engine.env.STRATA_ADAPT_FETCH engine.env.STRATA_PF_GEMM_W8A8 engine.env.STRATA_PF_W8A8_CACHE engine.env.STRATA_RTX30_Q4 engine.env.STRATA_KQP_CUDA engine.env.STRATA_KQP_CUDA_EXACT engine.env.STRATA_KQP_PARALLEL engine.env.STRATA_DEFAULTS engine.env.STRATA_ADAPT_PROMPT_WARM engine.env.STRATA_PF_ALIAS engine.env.STRATA_UNIFIED_STARTUP engine.env.STRATA_RTX30_Q4_EXACT engine.env.STRATA_KQP_CUDA_FAST engine.env.STRATA_KV_AUTO_RESIDENT engine.env.STRATA_RESIDENT_HEADROOM_GIB engine.env.STRATA_PREFILL_CPU_SHARE engine.env.STRATA_NATIVE_DENSE_ARENA engine.env.STRATA_Q8_PACKED engine.env.STRATA_SPEC_COST
 vision 与 engine.vision：vision.enabled vision.gpu vision.threads vision.max_tokens engine.vision
 ```
 

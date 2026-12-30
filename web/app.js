@@ -137,26 +137,36 @@ function canReplayQwen4Reply(m) {
          !m.stopped && !m.interrupted && !m.error && !m.fromThinking && !(m.tools || []).length;
 }
 function thinkingForFamily(v, family = health && health.family) {
+  const off = v === "none" || v === "no_think" || v === "off";
+  const max = v === "max" || v === "xhigh";
   if (family === "hy4") {
-    if (v === "none" || v === "no_think" || v === "off") return "none";
-    if (v === "max" || v === "xhigh") return "max";
-    return "high";
+    if (off) return "none";
+    return max ? "max" : "high";
   }
-  if (family === "inkling2") return v === "max" ? "high" : (v || "low");     // the model's own levels: none (0), low (0.2), medium (0.7), high (0.9)
-  return v === "max" ? "high" : (v || "high");
+  if (family === "inkling2") return max ? "high" : (v || "low");     // the model's own levels: none (0), low (0.2), medium (0.7), high (0.9)
+  // Qwen4's template and this server take off / low / high / xhigh: the "max" button is xhigh, medium folds into high.
+  if (family === "qwen4") return off ? "off" : v === "low" ? "low" : max ? "xhigh" : "high";
+  return max ? "high" : (v || "high");
 }
+// the radio button for a stored effort: xhigh is the "max" button, off is the "none" button
+function thinkingRadioValue(v, family = health && health.family) {
+  const eff = thinkingForFamily(v, family);
+  return eff === "xhigh" ? "max" : eff === "off" ? "none" : eff;
+}
+const THINKING_LEVELS = {qwen4: ["none", "low", "high", "max"], hy4: ["none", "high", "max"]};
 function syncThinkingUI() {
   const fam = health && health.family;
-  const isHy4 = fam === "hy4";
+  const levels = THINKING_LEVELS[fam] || null;
   if ($("thinking-field")) $("thinking-field").hidden = false;
   if ($("show-thinking-row")) $("show-thinking-row").hidden = false;
   const seg = $("s-thinking");
   if (seg) {
-    seg.classList.toggle("seg--3", isHy4);
+    seg.classList.toggle("seg--2", !!levels && levels.length === 2);
+    seg.classList.toggle("seg--3", !!levels && levels.length === 3);
     for (const b of seg.children) {
       const v = b.dataset.v;
-      if (v === "low" || v === "medium") b.hidden = isHy4;
-      else if (v === "max") b.hidden = !isHy4;
+      if (levels) b.hidden = !levels.includes(v);
+      else { b.hidden = v === "max"; }
     }
   }
 }
@@ -1028,7 +1038,18 @@ $("cfg-save").addEventListener("click", async () => {
 // Inline runs on escaped text, so every construct that must not see the others (code, links, autolinks,
 // backslash escapes) is taken out to `keep` and put back after emphasis has been applied.
 const safeHref = (u) => /^(https?:|mailto:|#|\/|data:image\/)/i.test(String(u).trim());
-function inline(s) {
+function referenceKey(label) { return label.trim().replace(/\s+/g, " ").toLowerCase(); }
+// Index only explicit top-level definitions: [label]: url and footnotes [^label]: text.
+function definition(line) {
+  const match = line.match(/^ {0,3}\[([^\[\]]{1,999})\]:[ \t]+(\S.*)$/);
+  if (!match || !match[1].trim() || match[1].includes("STRATAMATHPLACEHOLDER")) return;
+  const label = match[1], body = match[2].trimEnd();
+  if (label.startsWith("^") && label.length > 1) return {label: label.slice(1), body};
+  if (!/^https?:\/\/[^\s"'<>`\\\x00-\x1f]+$/i.test(body) || body.includes("STRATAMATHPLACEHOLDER")) return;
+  try { new URL(body); } catch { return; }
+  return {label, url: body};
+}
+function inline(s, refs) {
   const keep = [];
   const stash = (html) => { keep.push(html); return `\u0000${keep.length - 1}\u0000`; };
   let t = esc(s);
@@ -1042,6 +1063,17 @@ function inline(s) {
   t = t.replace(/&lt;((?:https?:\/\/|mailto:)[^\s<>]+)&gt;/g, (_, u) => stash(`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`));
   t = t.replace(/(^|[\s(（【])(https?:\/\/[^\s<>()\[\]{}"'，。；：！？、]+[^\s<>()\[\]{}"'.,;:!?，。；：！？、])/g,
                 (all, pre, u) => pre + stash(`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`));
+  if (refs && refs.size) t = t.replace(/\[([^\[\]\u0000]+)\](?!\()(?:\[([^\[\]\u0000]*)\])?/g, (raw, title, id) => {
+    const ref = refs.get(referenceKey(id || title));
+    if (!ref) return raw;
+    if (ref.url) {
+      ref.used = true;
+      return stash(`<a href="${esc(ref.url)}" target="_blank" rel="noopener noreferrer">${title}</a>`);
+    }
+    if (id !== undefined) return raw;
+    const name = esc(tr("note.visit", "Footnote {n}", {n: ref.label}));
+    return stash(`<sup><a data-note-link id="${ref.note}-ref-${++ref.count}" href="#${ref.note}" aria-label="${name}">${esc(ref.label)}</a></sup>`);
+  });
   t = t.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>")
        .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "<strong>$2</strong>")
        .replace(/(^|[^*\w])\*(?=\S)([^*\n]*\S)\*(?![*\w])/g, "$1<em>$2</em>")
@@ -1134,14 +1166,17 @@ function fillPreview(fr, scripts, blank) {
   }
 }
 function refreshPreviews() { for (const fr of document.querySelectorAll("iframe[data-opened]")) fillPreview(fr, fr.dataset.scripts === "1"); }
-function codeBlock(lang, code, complete) {
+function codeBlock(lang, code, complete, streaming) {
   const ok = complete && StrataPreview.canPreview(lang || "", code);
   const kind = ok ? StrataPreview.kindOf(lang) : null;
   const label = kind === "svg" ? tr("preview.showSvg", "Preview the picture") : tr("preview.showPage", "Preview the page");
-  const head = `<div class="st-code__head"><span>${esc(lang || tr("code.label", "code"))}</span><span class="st-code__btns">` +
+  const copy = complete ? tr("code.copy", "Copy code") : streaming ? tr("code.copySoFar", "Copy code so far") : tr("code.copyPartial", "Copy partial code");
+  const status = complete ? "" : streaming ? tr("code.writing", "Writing…") : tr("code.partial", "Partial");
+  const head = `<div class="st-code__head"><span>${esc(lang || tr("code.label", "code"))}</span>` +
+    (status ? `<span class="st-code__status">${esc(status)}</span>` : "") + '<span class="st-code__btns">' +
     (kind === "page" ? `<button class="st-btn st-btn--icon" data-preview-scripts aria-label="${esc(tr("preview.runScripts", "Run scripts"))}" aria-pressed="false" title="${esc(tr("preview.runScripts", "Run scripts"))}">${icon("warning")}</button>` : "") +
     (ok ? `<button class="st-btn st-btn--icon" data-preview-toggle data-preview-label="${esc(label)}" aria-label="${esc(label)}" title="${esc(label)}" aria-pressed="false">${icon("image")}</button>` : "") +
-    `<button class="st-btn st-btn--icon" data-code-copy aria-label="${esc(tr("code.copy", "Copy code"))}">${icon("copy")}</button></span></div>`;
+    `<button class="st-btn st-btn--icon" data-code-copy aria-label="${esc(copy)}" title="${esc(copy)}">${icon("copy")}</button></span></div>`;
   const prev = ok ? `<div class="st-code__preview"><iframe sandbox="" title="${esc(kind === "svg" ? tr("preview.titleSvg", "Picture preview") : tr("preview.titlePage", "Page preview"))}" data-lang="${esc(lang)}"></iframe></div>` : "";
   return `<div class="st-code">${head}<pre><code>${hl(code, lang)}</code></pre>${prev}</div>`;
 }
@@ -1170,19 +1205,19 @@ const looksLikeRow = (l) => /^\s*\|.*\|/.test(l) || (String(l).includes("|") && 
 const isTableAt = (lines, i) => i + 1 < lines.length && looksLikeRow(lines[i]) &&
   /^[\s|:-]+$/.test(lines[i + 1]) && (lines[i + 1].includes("|") || lines[i].includes("|")) &&
   rowCells(lines[i + 1]).length >= 1 && rowCells(lines[i + 1]).every((c) => /^:?-{1,}:?$/.test(c));
-function readTable(lines, i) {
+function readTable(lines, i, refs) {
   const head = rowCells(lines[i]);
   const align = rowCells(lines[i + 1]).map((c) => (/^:(.*):$/.test(c) ? "center" : /:$/.test(c) ? "right" : ""));
-  let html = `<table><thead><tr>${head.map((c, k) => `<th${align[k] ? ` class="al-${align[k]}"` : ""}>${inline(c)}</th>`).join("")}</tr></thead><tbody>`;
+  let html = `<table><thead><tr>${head.map((c, k) => `<th${align[k] ? ` class="al-${align[k]}"` : ""}>${inline(c, refs)}</th>`).join("")}</tr></thead><tbody>`;
   i += 2;
   while (i < lines.length && looksLikeRow(lines[i]) && lines[i].trim() && !RE_HEAD.test(lines[i])) {
     const cells = rowCells(lines[i]);
-    html += `<tr>${head.map((_, k) => `<td${align[k] ? ` class="al-${align[k]}"` : ""}>${inline(cells[k] || "")}</td>`).join("")}</tr>`;
+    html += `<tr>${head.map((_, k) => `<td${align[k] ? ` class="al-${align[k]}"` : ""}>${inline(cells[k] || "", refs)}</td>`).join("")}</tr>`;
     i++;
   }
   return {html: html + "</tbody></table>", next: i};
 }
-function readList(lines, i) {
+function readList(lines, i, refs) {
   const base = indentOf(lines[i]);
   const first = lines[i].match(RE_LIST);
   const ordered = /\d/.test(first[2]);
@@ -1205,29 +1240,31 @@ function readList(lines, i) {
       if (/\d/.test(m[2]) !== ordered) break;                     // another list type ends this one
       pushItem(m[3]); i++; continue;
     }
-    if (m && ind > base && items.length) { const sub = readList(lines, i); items[items.length - 1].children.push(sub.html); i = sub.next; continue; }
+    if (m && ind > base && items.length) { const sub = readList(lines, i, refs); items[items.length - 1].children.push(sub.html); i = sub.next; continue; }
     if (!m && items.length && ind > base) { items[items.length - 1].text += " " + l.trim(); i++; continue; }   // lazy continuation
     if (!m && items.length && ind === base && !isBlockStart(l)) { items[items.length - 1].text += " " + l.trim(); i++; continue; }
     break;
   }
   const lis = items.map((it) => {
-    const body = `${inline(it.text)}${it.children.join("")}`;
+    const body = `${inline(it.text, refs)}${it.children.join("")}`;
     return it.checked === null ? `<li>${body}</li>`
          : `<li class="task"><input type="checkbox"${it.checked ? " checked" : ""} disabled aria-hidden="true">${body}</li>`;
   }).join("");
   const tag = ordered ? "ol" : "ul";
   return {html: `<${tag}${ordered && start !== 1 ? ` start="${start}"` : ""}>${lis}</${tag}>`, next: i};
 }
-function blockLines(lines) {
+function blockLines(lines, refs, top) {
   const out = [];
   const para = [];
-  const flush = () => { if (para.length) { out.push(`<p>${para.map(inline).join("<br>")}</p>`); para.length = 0; } };
+  const flush = () => { if (para.length) { out.push(`<p>${para.map((l) => inline(l, refs)).join("<br>")}</p>`); para.length = 0; } };
   let i = 0;
   while (i < lines.length) {
     const l = lines[i];
     if (!l.trim()) { flush(); i++; continue; }
     let m;
-    if ((m = l.match(RE_HEAD))) { flush(); const n = m[1].length; out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue; }
+    // A reference definition is consumed where it stands (it was indexed before the blocks ran).
+    if (top && refs && l.includes("]:") && definition(l)) { flush(); i++; continue; }
+    if ((m = l.match(RE_HEAD))) { flush(); const n = m[1].length; out.push(`<h${n}>${inline(m[2], refs)}</h${n}>`); i++; continue; }
     if (RE_HR.test(l)) { flush(); out.push("<hr>"); i++; continue; }
     if ((m = l.match(RE_QUOTE))) {
       flush();
@@ -1238,29 +1275,61 @@ function blockLines(lines) {
         if (buf.length && lines[i].trim() && !isBlockStart(lines[i])) { buf.push(lines[i].trim()); i++; continue; }  // lazy quote
         break;
       }
-      out.push(`<blockquote>${blockLines(buf)}</blockquote>`);
+      out.push(`<blockquote>${blockLines(buf, refs, false)}</blockquote>`);
       continue;
     }
-    if (isTableAt(lines, i)) { flush(); const t = readTable(lines, i); out.push(t.html); i = t.next; continue; }
-    if (RE_LIST.test(l)) { flush(); const r = readList(lines, i); out.push(r.html); i = r.next; continue; }
+    if (isTableAt(lines, i)) { flush(); const t = readTable(lines, i, refs); out.push(t.html); i = t.next; continue; }
+    if (RE_LIST.test(l)) { flush(); const r = readList(lines, i, refs); out.push(r.html); i = r.next; continue; }
     para.push(l); i++;
   }
   flush();
   return out.join("");
 }
-function blocks(text) { return blockLines(String(text).split("\n")); }
-function markdown(text) {
-  let html = "", rest = String(text);
+function blocks(text, refs, top) { return blockLines(String(text).split("\n"), refs, top !== false); }
+function markdown(text, opts = {}) {
+  const src = String(text);
+  let refs = null;
+  if (/^ {0,3}\[[^\[\]\n]+\]:[ \t]/m.test(src)) {
+    refs = new Map();
+    let inFence = null;
+    for (const line of src.split("\n")) {
+      if (inFence) {
+        const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+        if (close && close[1][0] === inFence[0] && close[1].length >= inFence.length) inFence = null;
+        continue;
+      }
+      const fence = line.match(/^ {0,3}(`{3,}|~{3,})[^\n]*$/);
+      if (fence) { inFence = fence[1]; continue; }
+      if (!line.includes("]:")) continue;
+      const def = definition(line);
+      if (!def) continue;
+      const key = referenceKey(def.body ? "^" + def.label : def.label);
+      if (refs.has(key)) continue;
+      if (def.body) { def.note = `answer-${opts.index || 0}-note-${refs.size}`; def.count = 0; }
+      refs.set(key, def);
+    }
+    if (!refs.size) refs = null;
+  }
+  let html = "", rest = src;
   for (;;) {
     const m = rest.match(/(^|\n)( {0,3})(`{3,}|~{3,})([^\n`]*)\n/);
-    if (!m) { html += blocks(rest); break; }
-    html += blocks(rest.slice(0, m.index + m[1].length));
+    if (!m) { html += blocks(rest, refs, true); break; }
+    html += blocks(rest.slice(0, m.index + m[1].length), refs, true);
     rest = rest.slice(m.index + m[0].length);
     const marker = m[3][0] === "`" ? "`" : "~", len = m[3].length, lang = (m[4] || "").trim();
     const end = rest.match(new RegExp("^ {0,3}" + marker + "{" + len + ",}[ \\t]*(?:\\n|$)", "m"));
-    if (!end) { html += codeBlock(lang, rest, false); break; }      // still streaming: no preview of a half-written block
+    if (!end) { html += codeBlock(lang, rest, false, !!opts.streaming); break; }      // still streaming: no preview of a half-written block
     html += codeBlock(lang, rest.slice(0, end.index), true);
     rest = rest.slice(end.index + end[0].length);
+  }
+  if (refs) for (const ref of refs.values()) {
+    if (ref.url) {
+      if (!ref.used) html += `<p>[${esc(ref.label)}]: <a href="${esc(ref.url)}" target="_blank" rel="noopener noreferrer">${esc(ref.url)}</a></p>`;
+      continue;
+    }
+    const back = esc(tr("note.return", "Back to reference {n}", {n: ref.label}));
+    const link = ref.count ? ` <a data-note-link href="#${ref.note}-ref-1" aria-label="${back}">↩</a>` : "";
+    html += `<p class="answer-note" tabindex="-1" id="${ref.note}">${esc(ref.label)}. ${inline(ref.body, refs)}${link}</p>`;
   }
   return html;
 }
@@ -1415,12 +1484,13 @@ function hydrateToolImages(root) {
 }
 // the answer's text with the tool blocks where the model called them
 // math (opt-in, serve/web/math.js): formulas become placeholders before the Markdown runs and are drawn after it
-function answerMarkdown(text) {
-  return settings.math ? StrataMath.markdown(text, markdown) : markdown(text);
+function answerMarkdown(text, streaming = false) {
+  return settings.math ? StrataMath.markdown(text, (part) => markdown(part, {streaming}))
+                       : markdown(text, {streaming});
 }
 function answerHtml(m, live = false) {
   const segs = answerSegments(m, live);
-  return segs.map((seg) => seg.kind === "text" ? answerMarkdown(seg.text) : seg.html).join("");
+  return segs.map((seg) => seg.kind === "text" ? answerMarkdown(seg.text, live) : seg.html).join("");
 }
 
 // In an agent turn each round's reasoning is its own collapsible block, interleaved with the tool
@@ -1486,7 +1556,7 @@ function renderAssistantContent(bubble, m, live) {
   }
   const nodes = [];
   for (const seg of segs) {
-    const html = seg.kind === "text" ? answerMarkdown(seg.text) : seg.html;
+    const html = seg.kind === "text" ? answerMarkdown(seg.text, live) : seg.html;
     let node = old.get(seg.key);
     if (node) old.delete(seg.key);
     if (!node || node._segHtml !== html) {
@@ -1598,7 +1668,7 @@ function updateAssistant(el, m, streaming) {
     if (toolsRunning) ensureAgentTicker();
   } else {
     if (bubble.dataset.segmented) { bubble.innerHTML = ""; delete bubble.dataset.segmented; }
-    bubble.innerHTML = answerHtml(m);
+    bubble.innerHTML = answerHtml(m, streaming);
     hydrateToolImages(bubble);
     if (settings.math) StrataMath.hydrate(bubble);
     if (streaming) bubble.classList.add("cursor"); else bubble.classList.remove("cursor");
@@ -1704,6 +1774,18 @@ function scrollDown(force) {
 $("scroll-bottom").onclick = () => { scrollDown(true); $("input").focus(); };
 
 $("chat").addEventListener("click", (e) => {
+  const note = e.target.closest("[data-note-link]");
+  if (note) {
+    e.preventDefault();
+    const target = document.getElementById(note.hash.slice(1));
+    if (!target || !note.closest(".st-bubble").contains(target)) return;
+    if (note.id) { const back = target.querySelector("[data-note-link]"); if (back) back.setAttribute("href", "#" + note.id); }
+    stickToBottom = false;
+    lastReaderInput = Date.now();
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: "nearest"});
+    return;
+  }
   const cc = e.target.closest("[data-code-copy]");
   if (cc) { copyText(cc.closest(".st-code").querySelector("pre").textContent, cc); return; }
   // an svg/html block: flip between its code and its sandboxed preview. Closing the preview also turns scripts off.
@@ -2204,6 +2286,12 @@ async function generateReply(opts = {}) {
       }
       const cut = busy.cut;                              // an interjection ended it: kept as written, marked interrupted
       if (cut) wasCut = true;
+      if (finishReason === "length" && !m.stopped && !m.error && !cut) {
+        m.error = tr("chat.replyLimit", "Reply limit reached. The answer may be incomplete.");
+      } else if (streamDone && !m.stopped && !m.error && !cut && !wasCut && finishReason !== "tool_calls" &&
+                 !m.text?.trim() && !m.reasoning?.trim() && !(m.tools || []).length) {
+        m.error = tr("chat.noAnswer", "The model returned an empty reply. Try sending your message again.");
+      }
       if (cacheKey && round === 0 && !finishing && streamDone && finishReason === "stop" &&
           !m.stopped && !m.error && !cut && !wasCut && m.text && m.reasoning && !(m.tools || []).length) {
         qwen4CacheReplies.set(m, {key: cacheKey, text: m.text, reasoning: m.reasoning});
@@ -2307,13 +2395,91 @@ $("new-btn").onclick = () => {
     messages = backup; saveChat(); renderChat();
   }});
 };
-function exportChat() {
+// A modal choice dialog (native <dialog>: focus trap and Escape included).
+function markdownDialog(title, content, action, opener) {
+  const dialog = node("dialog", "snapshot snapshot-text");
+  dialog.setAttribute("aria-label", title);
+  dialog.onkeydown = (e) => e.stopPropagation();
+  const head = node("div", "snapshot-head");
+  head.append(node("h2", "", title));
+  const buttons = node("div", "snapshot-actions");
+  const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel"));
+  const accept = node("button", "st-btn snapshot-primary", action);
+  cancel.type = "button"; accept.type = "button";
+  cancel.onclick = () => dialog.close();
+  accept.onclick = () => dialog.close("accept");
+  buttons.append(cancel, accept);
+  dialog.append(head, content, buttons);
+  document.body.append(dialog);
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      dialog.remove();
+      opener.focus({preventScroll: true});
+      resolve(dialog.returnValue === "accept");
+    };
+    dialog.showModal();
+  });
+}
+// Older Markdown files use headings for speakers and sections. Let the reader check each heading before importing.
+async function reviewLegacyChat(c) {
+  const content = node("div");
+  content.append(node("p", "", c.title), node("p", "", tr("import.check",
+    "Older files use headings for speakers and sections. Check each heading before importing.")));
+  const choices = [
+    ["user", tr("chat.you", "You")],
+    ["assistant", tr("import.assistant", "Assistant")],
+    ["section", tr("import.section", "Keep in previous message")]
+  ];
+  for (const [i, section] of c.review.entries()) {
+    const label = node("label");
+    label.style.display = "block";
+    const role = node("select", "st-input");
+    role.style.width = "100%";
+    for (const [value, text] of choices) {
+      if (i || value !== "section") role.add(new Option(text, value));
+    }
+    role.value = section.role;
+    role.onchange = () => { section.role = role.value; };
+    const heading = node("p", "", section.heading);
+    heading.dir = "auto";
+    label.append(heading, role);
+    const body = node("p", "", section.body.trim());
+    body.dir = "auto";
+    body.style.whiteSpace = "pre-wrap";
+    content.append(label, body);
+  }
+  if (!await markdownDialog(tr("import.review", "Review speakers"), content,
+      tr("import.confirm", "Import chat"), $("sidebar-import"))) return false;
+  c.messages = H.legacyMessages(c.review, c.time);
+  delete c.review;
+  return true;
+}
+async function exportChat() {
   if (!messages.length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
-  const tools = (m) => (m.tools || []).filter((t) => t.result != null).map((t) =>
-    `<details><summary>Tool ${t.server ? `${t.server} / ` : ""}${t.tool || t.name}${t.ok ? "" : " (error)"}</summary>\n\n` +
-    `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${t.result}\n\`\`\`\n\n</details>\n\n`).join("");
-  const md = messages.map((m) => m.role === "user" ? `## You\n\n${m.text}\n` :
-    `## ${health.model}\n\n${m.reasoning ? `<details><summary>Thinking</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${m.text || m.error || ""}\n`).join("\n");
+  // Freeze the transcript at the click even if a reply is still arriving during the choice.
+  const snapshot = messages.map((m) => m === busy?.msg
+    ? {...m, stopped: true, interrupted: true, tools: m.tools?.map((t) => ({...t}))} : m);
+  const model = health.model;
+  let includeDetails = false;
+  if (snapshot.some((m) => m.reasoning || m.tools?.length)) {
+    const content = node("div");
+    for (const [details, text] of [[false, tr("export.messages", "Messages only")],
+        [true, tr("export.details", "Include thinking and tool inputs and results")]]) {
+      const label = node("label");
+      const radio = node("input");
+      radio.type = "radio";
+      radio.name = "export-scope";
+      radio.checked = !details;
+      radio.onchange = () => { includeDetails = details; };
+      label.append(radio, text);
+      content.append(label);
+    }
+    content.append(node("p", "", tr("export.privacy",
+      "These details may contain private data. Import restores messages only. The download excludes attachments.")));
+    if (!await markdownDialog(tr("composer.saveLabel", "Save this chat"), content,
+        tr("export.download", "Download Markdown"), $("export-btn"))) return;
+  }
+  const md = H.chatMarkdown(snapshot, model, includeDetails);
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([md], {type: "text/markdown"}));
   a.download = `strata-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
@@ -2356,12 +2522,18 @@ function addFiles(files) {
     if (f.size > MAX_TEXT_FILE) { toast("warn", tr("file.big", "File too large"), tr("file.bigText", "{name} is over 512 KB.", {name: f.name})); continue; }
     const r = new FileReader();
     r.onload = () => {
-      const text = String(r.result);
+      // Match FileReader's BOM handling but reject malformed input instead of inserting replacement characters.
+      const bytes = new Uint8Array(r.result);
+      const encoding = bytes[0] === 255 && bytes[1] === 254 ? "utf-16le"
+        : bytes[0] === 254 && bytes[1] === 255 ? "utf-16be" : "utf-8";
+      let text;
+      try { text = new TextDecoder(encoding, {fatal: true}).decode(bytes); }
+      catch (e) { toast("warn", tr("file.encoding", "Save {name} as UTF-8 and attach it again.", {name: f.name})); return; }
       if (text.includes("\u0000")) { toast("warn", tr("file.notText", "Not a text file"), tr("file.binaryText", "{name} looks like a binary file.", {name: f.name})); return; }
       attachments.push({kind: "file", name: f.name, text});
       renderAttachments();
     };
-    r.readAsText(f);
+    r.readAsArrayBuffer(f);
   }
 }
 // a file's text in the message, fenced with more backticks than it contains itself
@@ -2431,7 +2603,7 @@ function loadDrawer(s = settings) {
     const row = $("agent-row");
     if (row) row.hidden = !r.ok;
   }).catch(() => {});
-  const curThink = thinkingForFamily(s.thinking);
+  const curThink = thinkingRadioValue(s.thinking);
   for (const b of $("s-thinking").children) b.setAttribute("aria-checked", String(b.dataset.v === curThink));
   $("s-temp").value = s.temperature; $("s-topp").value = s.top_p; $("s-topk").value = s.top_k;
   $("s-max").value = s.max; $("s-seed").value = s.seed;
@@ -2458,9 +2630,7 @@ async function loadShared() {
 }
 function sharedDefaults(s) {
   const fam = typeof health !== "undefined" && health ? health.family : null;
-  const eff = fam === "hy4"
-    ? (s.thinking === "none" || s.thinking === "no_think" || s.thinking === "off" ? "none"
-       : (s.thinking === "max" || s.thinking === "xhigh") ? "max" : "high")
+  const eff = typeof thinkingForFamily === "function" ? thinkingForFamily(s.thinking, fam)
     : (s.thinking === "max" ? "high" : s.thinking);
   const d = {reasoning_effort: eff};
   if (!(+s.temperature > 0)) d.temperature = 0;

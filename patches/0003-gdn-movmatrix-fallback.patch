@@ -5,7 +5,7 @@ Why: ptxas 11.4 does not know movmatrix.sync.aligned.m8n8.trans.b16 (PTX 7.8).
 Remove-When: the toolkit is 11.8 or newer.
 
 diff --git a/engine/src/prefill/gdn_tc.cuh b/engine/src/prefill/gdn_tc.cuh
-index b886a6256..3f2151f5f 100644
+index 6947919ed..6a85b7b85 100644
 --- a/engine/src/prefill/gdn_tc.cuh
 +++ b/engine/src/prefill/gdn_tc.cuh
 @@ -204,9 +204,23 @@ __device__ __forceinline__ void gtc_mma3_f16(float (&c)[4], const uint32_t (&ah)
