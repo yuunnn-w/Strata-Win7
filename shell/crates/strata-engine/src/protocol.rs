@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 
-/// The positional fields of a `DONE` line (unchanged from engine 0.1.3 through the pinned 0.1.98).
+/// The positional fields of a `DONE` line (unchanged from engine 0.1.3 through the pinned 0.1.101).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DoneInfo {
     /// Tokens generated for this request.
