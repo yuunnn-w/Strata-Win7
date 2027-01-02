@@ -18,10 +18,10 @@ index 240aa86d6..72e3d84e4 100644
  #include <cstdint>
 diff --git a/engine/include/strata/cuda/cuda11_compat.hpp b/engine/include/strata/cuda/cuda11_compat.hpp
 new file mode 100644
-index 000000000..1a3e98120
+index 000000000..8b752976b
 --- /dev/null
 +++ b/engine/include/strata/cuda/cuda11_compat.hpp
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,99 @@
 +// include/strata/cuda/cuda11_compat.hpp - the CUDA 12 launch/graph/driver-entry API on a CUDA 11.x toolkit.
 +//
 +// The kernel launches that can carry a thread-block cluster or a programmatic edge use cudaLaunchConfig_t,
@@ -64,11 +64,17 @@ index 000000000..1a3e98120
 +    return e;
 +}
 +
++
++// CUDA 12's node-priority instantiate flag. CUDA 11 has no node priorities; the value reads 0 so a call site that
++// assigns it compiles and launches the graph without them (capture() also guards its own assignment).
++constexpr unsigned long long cudaGraphInstantiateFlagUseNodePriority = 0ull;
++
 +#if defined(__CUDACC__)
 +#include <utility>
 +
 +enum cudaLaunchAttributeID {
 +    cudaLaunchAttributeIgnore = 0,
++    cudaLaunchAttributeCooperative = 2,
 +    cudaLaunchAttributeClusterDimension = 15,
 +    cudaLaunchAttributeProgrammaticStreamSerialization = 22,
 +};
@@ -77,8 +83,14 @@ index 000000000..1a3e98120
 +    struct {
 +        unsigned int x, y, z;
 +    } clusterDim;
++    int cooperative;
 +    int programmaticStreamSerializationAllowed;
 +};
++
++// CUDA 12 added the explicit round-to-nearest half2 names; CUDA 11's __hsub2 / __hmul2 are already the .rn PTX form.
++#include <cuda_fp16.h>
++__device__ __forceinline__ __half2 __hsub2_rn(const __half2 a, const __half2 b) { return __hsub2(a, b); }
++__device__ __forceinline__ __half2 __hmul2_rn(const __half2 a, const __half2 b) { return __hmul2(a, b); }
 +
 +struct cudaLaunchAttribute {
 +    cudaLaunchAttributeID id;
@@ -169,7 +181,7 @@ index 13937cc6a..dd7de732e 100644
      if (pdl_scope() && pdl_launch_ok((const void*) kernel, stream)) {
          strata::dispatch::note("pdl: launch with a programmatic edge");
 diff --git a/engine/src/backends/cuda/native_bf16.cuh b/engine/src/backends/cuda/native_bf16.cuh
-index 51af14052..29be3be84 100644
+index 13ddd9111..34d51e557 100644
 --- a/engine/src/backends/cuda/native_bf16.cuh
 +++ b/engine/src/backends/cuda/native_bf16.cuh
 @@ -1,13 +1,14 @@
@@ -188,9 +200,9 @@ index 51af14052..29be3be84 100644
 +    // No __float2bfloat16_rn before CUDA 11.8: round-to-nearest-even to 16-bit BF16 storage bits (same formula as HIP above).
      const uint32_t u=__float_as_uint(x);
      return uint16_t((u+0x7fffu+((u>>16)&1u))>>16);
- #else
+ #elif defined(STRATA_Q4_LITE) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800 && __CUDACC_VER_MAJOR__ == 12 && __CUDACC_VER_MINOR__ < 2
 diff --git a/engine/src/core/dflash2.cpp b/engine/src/core/dflash2.cpp
-index d1cb13650..522c360e7 100644
+index 3c31f71b0..4ac50381a 100644
 --- a/engine/src/core/dflash2.cpp
 +++ b/engine/src/core/dflash2.cpp
 @@ -1,5 +1,6 @@
@@ -199,9 +211,9 @@ index d1cb13650..522c360e7 100644
 +#include <strata/cuda/cuda11_compat.hpp>
  #include "strata/kernels/window_limits.hpp"
  #include "strata/core/dflash2_attention_mode.hpp"
- #include "strata/core/geometry.hpp"
+ #if defined(STRATA_Q4_LITE)
 diff --git a/engine/src/core/expert_cache.cpp b/engine/src/core/expert_cache.cpp
-index 4f829d577..4dac87a4f 100644
+index 3f9edafcd..ffb6cfbcc 100644
 --- a/engine/src/core/expert_cache.cpp
 +++ b/engine/src/core/expert_cache.cpp
 @@ -11,6 +11,7 @@
@@ -213,7 +225,7 @@ index 4f829d577..4dac87a4f 100644
  #include <cuda.h>   // #533: the virtual memory management types (the functions come through the runtime's entry points)
  #endif
 diff --git a/engine/src/core/mtp.cpp b/engine/src/core/mtp.cpp
-index 09d37bdb2..5457d2e86 100644
+index d43ef0a8a..5fac2f734 100644
 --- a/engine/src/core/mtp.cpp
 +++ b/engine/src/core/mtp.cpp
 @@ -1,6 +1,7 @@
@@ -222,8 +234,20 @@ index 09d37bdb2..5457d2e86 100644
  #include "strata/core/mtp.hpp"
 +#include <strata/cuda/cuda11_compat.hpp>
  #include "strata/core/batch_wide_groups.hpp"
- #include "strata/core/mtp_geometry_error.hpp"
- #include "strata/core/mtp_head_rule.hpp"
+ #if defined(STRATA_Q4_LITE) && defined(STRATA_Q4_SM120_FILL)
+ #include "strata/core/chats.hpp"
+diff --git a/engine/src/core/mtp_chats.cpp b/engine/src/core/mtp_chats.cpp
+index 8302bd06e..f10f64ad7 100644
+--- a/engine/src/core/mtp_chats.cpp
++++ b/engine/src/core/mtp_chats.cpp
+@@ -14,6 +14,7 @@
+ #include "strata/core/chats.hpp"
+ #include "strata/core/kqp_parallel.hpp"
+ #include "strata/core/mtp.hpp"
++#include <strata/cuda/cuda11_compat.hpp>
+ #include "strata/core/on_device.hpp"
+ #include "strata/core/progress.hpp"
+ #include "strata/kernels/chats_kernels.hpp"
 diff --git a/engine/src/core/remote_experts.cpp b/engine/src/core/remote_experts.cpp
 index 7d49b26da..2ae03999c 100644
 --- a/engine/src/core/remote_experts.cpp
@@ -256,7 +280,7 @@ index 565de513e..952a3aa06 100644
  #include "strata/core/vmm.hpp"
  #include "strata/kernels/mrope.hpp"
 diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
-index 34cf10647..eef86db71 100644
+index b03161e30..10e8210c1 100644
 --- a/engine/src/core/verify.cpp
 +++ b/engine/src/core/verify.cpp
 @@ -17,6 +17,7 @@
@@ -264,10 +288,10 @@ index 34cf10647..eef86db71 100644
  #include "strata/kernels/mmvq_wide_exact.hpp"
  #include "strata/core/verify.hpp"
 +#include <strata/cuda/cuda11_compat.hpp>
- #include "strata/core/r9700_q4.hpp"
- #include "strata/core/kqp_parallel.hpp"
- #include "strata/core/r9700_q4_draft.hpp"
-@@ -6275,7 +6276,9 @@ bool Verifier::capture(int T, std::string& err) {
+ #if defined(STRATA_Q4_LITE) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
+ #include "strata/core/tp2_comm.hpp"
+ #endif
+@@ -6890,7 +6891,9 @@ bool Verifier::capture(int T, std::string& err) {
  #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
      if (graph_prio_on()) {   // STRATA_GRAPH_PRIO: the nodes run at their own (captured or repaired) priorities
          apply_node_priorities(graph, T);
@@ -277,7 +301,7 @@ index 34cf10647..eef86db71 100644
      }
  #endif
  #if defined(STRATA_USE_HIP)
-@@ -9300,7 +9303,8 @@ void Verifier::note_prio_tail(cudaStream_t on, int prio) {
+@@ -10287,7 +10290,8 @@ void Verifier::note_prio_tail(cudaStream_t on, int prio) {
  // capture copied none from the streams (design 1's R1: some drivers read back 0 everywhere), each priority stream's
  // nodes are found by walking its noted tails back to the noted forks and the attribute is set per node.
  void Verifier::apply_node_priorities(cudaGraph_t graph, int T) {
@@ -300,10 +324,10 @@ index 9cac0ab1f..4919b0a14 100644
  #include <mutex>
  
 diff --git a/engine/src/kernels/cuda/fused_gr.cu b/engine/src/kernels/cuda/fused_gr.cu
-index f8573911a..6b582a973 100644
+index 3843be1e7..a7774eaba 100644
 --- a/engine/src/kernels/cuda/fused_gr.cu
 +++ b/engine/src/kernels/cuda/fused_gr.cu
-@@ -6340,7 +6340,7 @@ template <int K, int PF>
+@@ -6344,7 +6344,7 @@ template <int K, int PF>
  static void gr_down_pf_launch(const GrMulti& m, float* part, float* ssg, cudaStream_t st) {
      constexpr size_t sm = (size_t) K * N * sizeof(float);
      static bool done[64] = {};
@@ -312,7 +336,7 @@ index f8573911a..6b582a973 100644
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, 1, PF>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sm);
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, 1, PF>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
      });
-@@ -6372,7 +6372,7 @@ template <int K, int R2V>
+@@ -6376,7 +6376,7 @@ template <int K, int R2V>
  static void gr_down_rb_launch(const GrMulti& m, float* part, float* ssg, cudaStream_t st) {
      constexpr size_t sm = (size_t) K * N * sizeof(float);
      static bool done[64] = {};
@@ -321,7 +345,7 @@ index f8573911a..6b582a973 100644
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, R2V, 0, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sm);
          cudaFuncSetAttribute(gr_down_v3_kernel<1, K, true, R2V, 0, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
      });
-@@ -14724,7 +14724,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
+@@ -14751,7 +14751,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
      constexpr size_t down_smem = kDownDynXn ? (size_t) D * 4 : 0;
      if (kDownDynXn) {
          static bool done[64] = {};   // the attribute belongs to each device, not the process (a layer split runs this on several cards)
@@ -331,7 +355,7 @@ index f8573911a..6b582a973 100644
              cudaFuncSetAttribute(gr_down_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) down_smem);
          });
 diff --git a/engine/src/kernels/cuda/qsa_decode_attn.cu b/engine/src/kernels/cuda/qsa_decode_attn.cu
-index 4fc5dcb43..a1ce70478 100644
+index 86cab572e..9b12e99e7 100644
 --- a/engine/src/kernels/cuda/qsa_decode_attn.cu
 +++ b/engine/src/kernels/cuda/qsa_decode_attn.cu
 @@ -442,7 +442,8 @@ __device__ __forceinline__ QsaAttnPools unpack_attn_slot(const QsaAttnSlotPtrs&
@@ -345,7 +369,7 @@ index 4fc5dcb43..a1ce70478 100644
  #else
  #define STRATA_ATTN_GRID_CONSTANT const __grid_constant__
 diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cuda/qsa_prompt_attn.cu
-index e5801bff5..dd171e829 100644
+index 31aad50b0..cb6579297 100644
 --- a/engine/src/kernels/cuda/qsa_prompt_attn.cu
 +++ b/engine/src/kernels/cuda/qsa_prompt_attn.cu
 @@ -231,7 +231,7 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __res
@@ -373,3 +397,24 @@ index 21c9bb86d..39371d976 100644
  #else
      if (n_tokens <= 0 || n_vocab <= 0) return true;
      if (n_tokens > 65535) return false;
+diff --git a/engine/src/prefill/tp2_prefill_q4.cu b/engine/src/prefill/tp2_prefill_q4.cu
+index 04ca67444..f86b197a1 100644
+--- a/engine/src/prefill/tp2_prefill_q4.cu
++++ b/engine/src/prefill/tp2_prefill_q4.cu
+@@ -69,7 +69,15 @@ struct ScopedCudaDev {
+ 
+ __device__ __forceinline__ float tp2_sigm(float x) { return 1.0f / (1.0f + __expf(-x)); }
+ __device__ __forceinline__ uint16_t tp2_f16(float x) { return __half_as_ushort(__float2half_rn(x)); }
+-__device__ __forceinline__ uint16_t tp2_bf16(float x) { return __bfloat16_as_ushort(__float2bfloat16_rn(x)); }
++__device__ __forceinline__ uint16_t tp2_bf16(float x) {
++#if defined(CUDART_VERSION) && CUDART_VERSION < 11080
++    // __bfloat16_as_ushort exists for sm_80+ only before CUDA 11.8: round-to-nearest-even to the BF16 storage bits.
++    const uint32_t u = __float_as_uint(x);
++    return uint16_t((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
++#else
++    return __bfloat16_as_ushort(__float2bfloat16_rn(x));
++#endif
++}
+ 
+ __device__ __forceinline__ float tp2_warp_sum(float v) {
+ #pragma unroll

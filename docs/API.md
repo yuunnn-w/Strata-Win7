@@ -114,7 +114,7 @@
   "image_generation": false,
   "thinking": true,
   "engine": {"mode": "gguf", "state": "ready", "ready": true, "context": 262144,
-             "queue_depth": 0, "version": "0.2.46", "last_error": null, "gen": 1,
+             "queue_depth": 0, "version": "0.2.49", "last_error": null, "gen": 1,
              "expert_slots": 4801, "experts": 10240, "expert_cache_mib": 5865,
              "vram_free_mib": 1147, "spec": 8, "mtp_max": 8, "lookup": 3},
   "vision": {"enabled": true, "reader": "cpu", "mmproj": "mmproj-BF16.gguf", "gpu": false},
@@ -198,7 +198,7 @@ enabled = true      # false 时所有 /api/agent/* 返回 404
 |---|---|
 | `GET /api/agent/status` | `restarting`、引擎状态与 `INFO`、运行期的 ctx / parallel / vision、配置路径与 `hash`、完整指标 |
 | `GET /api/agent/config` | 配置全文 `text`、路径、`hash`（apply 时作为 `expected_hash`）、解析出的 `values`、是否存在 last-good |
-| `GET /api/agent/schema?q=` | 82 个可调项：`path` / `kind` / `unit` / `default` / `brief` / `zh` / `en` / `note` / `current`。可选 `?q=词` 按 path 或中文说明子串过滤；响应带 `query` 与 `total`（总白名单数） |
+| `GET /api/agent/schema?q=` | 97 个可调项：`path` / `kind` / `unit` / `default` / `brief` / `zh` / `en` / `note` / `current`。可选 `?q=词` 按 path 或中文说明子串过滤；响应带 `query` 与 `total`（总白名单数） |
 | `GET /api/agent/performance` | 最近请求、累计值、`live` |
 | `GET /api/agent/log?max_lines=N` | 引擎日志尾部（只读最后 256 KB，默认 120 行，最多 500） |
 | `GET /api/agent/last_report` | 最近一次写操作的报告与 `phase`（`stopping` / `starting` / `rolling_back`） |
@@ -219,7 +219,7 @@ enabled = true      # false 时所有 /api/agent/* 返回 404
 （`expected_hash` 与当前文件不符，报告里带 `current_hash`）、`busy`（409）、`forbidden`（403）、
 `no_config` / `no_backup`、`fatal`（500）。
 
-可改的键共 82 项（完整机器可读列表与每项 `zh`/`note` 用 `GET /api/agent/schema` 获取）：
+可改的键共 97 项（完整机器可读列表与每项 `zh`/`note` 用 `GET /api/agent/schema` 获取）：
 
 ```text
 engine（投机与草稿）：  spec draft draft_conf draft_cap draft_tap draft_fallback draft_rule draft_mtp_spec draft_mtp_min_p spec_min_p mtp_max_t mtp_hnorm suffix_draft lookup_chain lookup_chain_min lookup_max_t spec_long_ctx

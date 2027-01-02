@@ -103,6 +103,30 @@ UD-IQ3_XXS 的平均 KL 略低、体积小 0.5 GB；GSQ-RCO IQ3_S 的 top-1 高 
 交付选 GSQ-RCO IQ3_S + PLE-Q8_0：top-1 最高，关键 token 上的错误最少，体积可接受。
 想再省空间可以换 UD-IQ2_M（15.4 GB），精度差在噪声范围内。
 
+### 2027-01 复测：Unsloth Dynamic v3.5 与 engram Q8_0（引擎 0.1.101）
+
+上游 v0.2.49 的 golden probe（vs BF16）里，UD-IQ3_XXS v3.5 是 KL 0.0337 / top-1 96.44%，
+GSQ-RCO IQ3_S 是 0.045 / 95.87%，UD-IQ3_XXS 两项都更好；上游也把 UD-IQ3_XXS 列为 12–16 GB 卡的推荐档。
+
+本机复测（RTX 3060 12 GB，同样的 254 位点，没有 Q8 参考，只比各臂自身的 PPL 与两两 KL；
+`--expert-cache 1 --expert-cache-cpu-order` 固定专家路径，`--spec 2 --lookup-max-t 0`）：
+
+| 臂 | 主干 | PLE 表 | PPL | 与 gsq 的 NLL 差 (t) | KL(gsq‖arm) | top-1 一致 |
+|---|---|---:|---:|---:|---:|---:|
+| gsq | GSQ-RCO IQ3_S | 旧 `ple-Q8_0`（160,003,086 行） | 4.354 | 0 | — | 100% |
+| ud | UD-IQ3_XXS v3.5 | unsloth engram Q8_0（160,003,584 行） | 4.435 | +0.0185 (0.59) | 0.082 | 86.6% |
+| ud_gspple | UD-IQ3_XXS v3.5 | 旧 `ple-Q8_0` | 4.474 | +0.0273 (0.91) | 0.083 | 88.2% |
+| gsq_udple | GSQ-RCO IQ3_S | unsloth engram Q8_0 | 4.337 | −0.0039 (−0.29) | 0.023 | 95.7% |
+
+结论：254 位点上两副主干 PPL 打平（|t|<1，噪声内），点估计略偏 GSQ；新的 engram Q8_0 比旧 PLE 表略好
+（同一主干换表后 PPL 4.354 → 4.337，KL 0.023）。官方数据（vs BF16，36 探针）认为 UD-IQ3_XXS 更好，
+两者不矛盾：这个 PPL 测试分辨不出 0.5 个百分点的差别。
+
+体积与速度：UD-IQ3_XXS v3.5 转换后 17.62 GB（trunk40 16.82 + pack 0.82），比 GSQ-RCO IQ3_S 的 18.01 GB 小；
+12g 档在 3060 上专家槽 5,128（GSQ 为 5,695），冒烟基准解码 121.6 tok/s（GSQ 126.5 tok/s）。
+因此 12 GB 以下的机器继续用 GSQ-RCO IQ3_S 更划算；16 GB 及以上用 UD-IQ3_XXS v3.5 精度更好、体积更小。
+`交付包2` 就是这一套：UD-IQ3_XXS v3.5 + unsloth engram Q8_0（见 `docs/MODEL-ud-iq3xxs.txt`）。
+
 ## 6. KV 缓存
 
 `kv` 可选 `fp16 | int8 | fp8 | k8v4 | q4_0`。Qwen4 只有 10 个 full-attention 层有 KV：

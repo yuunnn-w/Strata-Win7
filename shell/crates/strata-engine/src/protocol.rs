@@ -370,10 +370,10 @@ mod tests {
 
     #[test]
     fn info_and_ready() {
-        let EngineEvent::Info(m) = parse_line("INFO version=0.1.98 kv=int8\n") else {
+        let EngineEvent::Info(m) = parse_line("INFO version=0.1.101 kv=int8\n") else {
             panic!("info")
         };
-        assert_eq!(m["version"], "0.1.98");
+        assert_eq!(m["version"], "0.1.101");
         let EngineEvent::Ready {
             max_context,
             stop,

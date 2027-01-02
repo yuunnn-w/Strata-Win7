@@ -168,6 +168,11 @@ function syncThinkingUI() {
       if (levels) b.hidden = !levels.includes(v);
       else { b.hidden = v === "max"; }
     }
+    // A level this family does not offer must not leave no radio checked.
+    const cur = thinkingRadioValue(settings.thinking);
+    const shown = [...seg.children].filter((b) => !b.hidden);
+    const pick = shown.find((b) => b.dataset.v === cur) || shown.find((b) => b.getAttribute("aria-checked") === "true") || shown[0];
+    if (pick) for (const b of seg.children) b.setAttribute("aria-checked", String(b === pick));
   }
 }
 // the texts that depend on what this server offers: the empty chat's line and the attach button's hint
@@ -223,7 +228,9 @@ function renderEmptyChat() {
 }
 async function loadHealth() {
   try {
-    health = await (await fetch("health")).json();
+    const result = await (await fetch("health")).json();
+    if (!result || typeof result !== "object" || Array.isArray(result) || result.error) throw new Error("No model information");
+    health = result;
     // Inkling-2-Mini: a page that never saved a thinking level starts at the server's own default level (low), not at the Qwen default (high)
     if (health.family === "inkling2" && typeof settings !== "undefined" && !(store.get("sampling", {}) || {}).thinking) settings.thinking = "low";
     renderEmptyChat();
@@ -2165,6 +2172,19 @@ async function generateReply(opts = {}) {
   let final = false;                                   // tools are done: answer from what the tools returned
   let wasCut = false, cleaned = false, frame = 0;
   const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
+  // #11229: a streaming answer is checkpointed to the chat list while it is written, so a reload or a closed tab keeps it.
+  let checkpointTimer = 0, checkpointed = 0, changed = false;
+  const checkpoint = () => {
+    if (!changed || busy?.msg !== m) return;
+    clearTimeout(checkpointTimer); checkpointTimer = 0;
+    changed = false;
+    checkpointed++;
+    saveChat({interrupted: true});
+  };
+  const onHidden = () => { if (document.hidden) checkpoint(); };
+  window.addEventListener("beforeunload", checkpoint);   // pagehide is too late for the chat list: it reads before it writes
+  window.addEventListener("pagehide", checkpoint);
+  document.addEventListener("visibilitychange", onHidden);
   try {
     for (;;) {
       const controller = new AbortController();
@@ -2277,6 +2297,11 @@ async function generateReply(opts = {}) {
               if (lastTool && m.text && lastTool.at === m.text.length) m.text += "\n\n";
               m.text += d.content;
             }
+            if (d.content || d.reasoning_content) {
+              changed = true;
+              if (!checkpointed) checkpoint();
+              else if (!checkpointTimer) checkpointTimer = setTimeout(checkpoint, checkpointed === 1 ? 180 : 2500);
+            }
             if (!frame) frame = requestAnimationFrame(paint);
           }
         }
@@ -2349,6 +2374,10 @@ async function generateReply(opts = {}) {
     if (!m.error) m.error = (e && e.message) || String(e);
     if (typeof console !== "undefined") console.error("agent turn failed", e);
   } finally {
+    clearTimeout(checkpointTimer);
+    window.removeEventListener("beforeunload", checkpoint);
+    window.removeEventListener("pagehide", checkpoint);
+    document.removeEventListener("visibilitychange", onHidden);
     // K-4: however the turn ended (even an exception in a render), the composer and the scroll lock
     // are released; the loop above means this runs once per turn, after the last tool round.
     if (!cleaned) {

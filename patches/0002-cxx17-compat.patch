@@ -27,10 +27,10 @@ index bc79ff5c5..491847a98 100644
          map_sub[0] = par2;
          for (int v = 1; v < sub.T && n_pool < kPoolMax; ++v) {
 diff --git a/engine/src/core/pinned.cu b/engine/src/core/pinned.cu
-index 151aaee7c..58fe88241 100644
+index 7ffa80bdf..e54d3bffe 100644
 --- a/engine/src/core/pinned.cu
 +++ b/engine/src/core/pinned.cu
-@@ -904,8 +904,8 @@ void place_arena_numa_slices_win(void* base, uint64_t bytes, std::string& note)
+@@ -957,8 +957,8 @@ void place_arena_numa_slices_win(void* base, uint64_t bytes, std::string& note)
      }
      const char* extra_nodes = topo.nodes_seen > 2 ? "; more nodes seen, 0 and 1 placed" : "";
      const auto t0 = std::chrono::steady_clock::now();
@@ -41,7 +41,7 @@ index 151aaee7c..58fe88241 100644
      std::atomic<int> pin_failures = 0;   // touchers that could not be pinned to their node's group
      std::vector<std::thread> th;
      th.reserve(2 * kWorkersPerNode);
-@@ -989,8 +989,8 @@ void place_arena_numa_slices(void* base, uint64_t bytes, std::string& note) {
+@@ -1042,8 +1042,8 @@ void place_arena_numa_slices(void* base, uint64_t bytes, std::string& note) {
      }
      if (node_cpus[0].empty() || node_cpus[1].empty()) return;
      const auto t0 = std::chrono::steady_clock::now();
@@ -53,10 +53,10 @@ index 151aaee7c..58fe88241 100644
      th.reserve(2 * kWorkersPerNode);
      for (int k = 0; k < 2; ++k) {
 diff --git a/engine/src/kernels/cuda/dense_i8_tc.cu b/engine/src/kernels/cuda/dense_i8_tc.cu
-index 2d427da1c..fa84dfe5f 100644
+index def02d137..97d3134dd 100644
 --- a/engine/src/kernels/cuda/dense_i8_tc.cu
 +++ b/engine/src/kernels/cuda/dense_i8_tc.cu
-@@ -6057,7 +6057,7 @@ __global__ void __launch_bounds__(TW * 256, (TW == 1 && NTILES <= 2) ? 2 : 1) de
+@@ -6064,7 +6064,7 @@ __global__ void __launch_bounds__(TW * 256, (TW == 1 && NTILES <= 2) ? 2 : 1) de
      const uint8_t* __restrict__ weights, const Q81Block* __restrict__ xq,
      float* __restrict__ y, int n_in, int n_out, int T) {
  #if !defined(__HIPCC__) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
@@ -65,11 +65,44 @@ index 2d427da1c..fa84dfe5f 100644
      constexpr int BN_W = NTILES * 8;
      constexpr int BN = TW * BN_W;
      constexpr int XBUFS = (KMODE == 2) ? 2 : 1;
+diff --git a/engine/src/kernels/cuda/gdn_wide.cu b/engine/src/kernels/cuda/gdn_wide.cu
+index c4b9bf246..3e4e0014b 100644
+--- a/engine/src/kernels/cuda/gdn_wide.cu
++++ b/engine/src/kernels/cuda/gdn_wide.cu
+@@ -220,8 +220,8 @@ template <class C, bool MORE>
+ __global__ void __launch_bounds__(C::TH, (MORE || C::TH >= 1024 ? 1 : 1024 / C::TH)) q8w_kernel(const Q8wArgs a) {
+ #if STRATA_GW_BODY
+     extern __shared__ uint4 q8w_sm[];
+-    constexpr int KC = C::KC, NT = C::NT, BW = C::BW, SP = C::SP, NS = C::NS, R = C::R, GW = C::GW, TH = C::TH, TV = C::TV, SUB = C::SUB, PH = C::PH, XS = C::XS;
+-    constexpr bool XP = C::XP;
++    static constexpr int KC = C::KC, NT = C::NT, BW = C::BW, SP = C::SP, NS = C::NS, R = C::R, GW = C::GW, TH = C::TH, TV = C::TV, SUB = C::SUB, PH = C::PH, XS = C::XS;
++    static constexpr bool XP = C::XP;
+     const int early = a.early & 1, T = a.T;
+     if constexpr (KC == 8 && TH == 512) {
+         if ((int) blockIdx.x < a.ng) {
+@@ -307,7 +307,7 @@ __global__ void __launch_bounds__(C::TH, (MORE || C::TH >= 1024 ? 1 : 1024 / C::
+         }
+         const int w = f1 % PH / SUB, s0 = sub * SP;
+         const int slot = C::XB + f % NS * C::SLOT, xs = XP ? (w + 4 * s0) * 288 : slot + C::WSLOT;
+-        constexpr int XC = XP ? 1152 : C::TT * 304;   // from chunk to chunk of the phase
++        static constexpr int XC = XP ? 1152 : C::TT * 304;   // from chunk to chunk of the phase
+ #pragma unroll
+         for (int bi = 0; bi < BW; ++bi) {
+             const uint8_t* const pd = sm + slot + o_d + bi * 136;
+@@ -498,7 +498,7 @@ __global__ void __launch_bounds__(512, 1) q8d_kernel(const Q8wArgs a, int group_
+     static_assert(RW * TB == 8 && RW >= 2 && kN % 1024 == 0);
+     extern __shared__ uint4 q8d_sm[];
+     // [row of x][s]: 32 lanes x (quarters lo, quarters hi), then 32 scales
+-    constexpr int RB = NS * 1088, XB = 1152;   // bytes a matrix row; bytes of x a (row, s)
++    static constexpr int RB = NS * 1088, XB = 1152;   // bytes a matrix row; bytes of x a (row, s)
+     const int TH = blockDim.x;
+     uint8_t* const sm = reinterpret_cast<uint8_t*>(q8d_sm);
+     const int early = a.early & 1;
 diff --git a/engine/src/kernels/cuda/iq_kernels.cu b/engine/src/kernels/cuda/iq_kernels.cu
-index 4d71d5568..bb00f8d95 100644
+index a4503c6c8..02674c8d0 100644
 --- a/engine/src/kernels/cuda/iq_kernels.cu
 +++ b/engine/src/kernels/cuda/iq_kernels.cu
-@@ -4964,6 +4964,13 @@ __global__ void __launch_bounds__(256) s26_gu_l_kernel(const unsigned long long*
+@@ -4982,6 +4982,13 @@ __global__ void __launch_bounds__(256) s26_gu_l_kernel(const unsigned long long*
  
  constexpr int S26_HMAX = 640 / 32;    // q8_1 blocks of one SwiGLU row (n_ff 640)
  
@@ -83,7 +116,7 @@ index 4d71d5568..bb00f8d95 100644
  template<bool LX, int RPW, bool SL = false, bool TS = false, int BAL = 0>
  __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                           const int32_t* __restrict__ grp_start,
-@@ -5018,11 +5025,13 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
+@@ -5036,11 +5043,13 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
          if constexpr (BAL > 0) {   // S26: 5 items per lane instead of 8 / 4, in BAL groups (loads first)
              constexpr int NI = 2 * S26_HMAX, IT = RPW * NI / 32;
              static_assert(RPW * NI % 32 == 0, "whole steps");
@@ -101,7 +134,7 @@ index 4d71d5568..bb00f8d95 100644
                      using B = S26Bal<G0 + J, NI, RPW>;
                      hh[J] = B::QB != B::QA && lane >= B::THR;
                      kk[J] = B::P0 + lane - (hh[J] ? B::QB : B::QA) * NI;
-@@ -5031,6 +5040,7 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
+@@ -5049,6 +5058,7 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
                      else w[J] = Split<20>::load(rp, kk[J] / 2, 2 * (kk[J] % 2));
                  }(), ...);
                  ([&] {
@@ -109,7 +142,7 @@ index 4d71d5568..bb00f8d95 100644
                      using B = S26Bal<G0 + J, NI, RPW>;
  #pragma unroll
                      for (int c = 0; c < GRP_NC; ++c)
-@@ -5041,9 +5051,13 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
+@@ -5059,9 +5069,13 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
                  }(), ...);
              };
              constexpr int G = (IT + BAL - 1) / BAL;
@@ -126,7 +159,7 @@ index 4d71d5568..bb00f8d95 100644
          } else
          for (int k = lane; k < nb * 2; k += 32) {
              const int kbx = k / 2, iqs = 2 * (k % 2);
-@@ -7608,7 +7622,7 @@ __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long
+@@ -7698,7 +7712,7 @@ __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long
      using F = Fmt<TD>;
      static_assert(NT == 256 || (NT == 512 && (TD == 8 || TD == 12 || TD == 13 || TD == 14 || TD == 21)));
      constexpr int kWarps = NT / 32;
@@ -149,10 +182,10 @@ index 701f23c6a..b5739d90f 100644
      const size_t w_rbytes = size_t(chunks) * size_t(kSubChunkWBytes);
      const size_t x_rbytes = size_t(chunks) * size_t(kSubChunkXBytes);
 diff --git a/engine/src/prefill/kernels.cu b/engine/src/prefill/kernels.cu
-index dce36dc3c..3de00b8ae 100644
+index 10e84f8a6..0cbc10eef 100644
 --- a/engine/src/prefill/kernels.cu
 +++ b/engine/src/prefill/kernels.cu
-@@ -528,9 +528,9 @@ __global__ void __launch_bounds__(256, 4) gr_write_norm_rs_tok_kernel(
+@@ -531,9 +531,9 @@ __global__ void __launch_bounds__(256, 4) gr_write_norm_rs_tok_kernel(
      pf_lds_barrier();
  
  #if defined(__GFX12__)
@@ -165,10 +198,10 @@ index dce36dc3c..3de00b8ae 100644
      float4 bo_v[GRW_PER4];
      if constexpr (FUSE_COMBINE) {
 diff --git a/engine/src/prefill/moe_fused_iq.cu b/engine/src/prefill/moe_fused_iq.cu
-index 44ebe8134..dad4247f1 100644
+index 242585ca2..ee2d9ddb2 100644
 --- a/engine/src/prefill/moe_fused_iq.cu
 +++ b/engine/src/prefill/moe_fused_iq.cu
-@@ -1264,12 +1264,20 @@ __device__ __forceinline__ void down_epilogue_coalesced(uint8_t* __restrict__ sm
+@@ -1322,6 +1322,14 @@ __device__ __forceinline__ void down_epilogue_coalesced(uint8_t* __restrict__ sm
  }
  #endif
  
@@ -180,8 +213,10 @@ index 44ebe8134..dad4247f1 100644
 +           WT == T_Q2_K || WT == T_Q3_K;
 +}
 +
- template <int NT> using BatchOf = std::conditional_t<NT == THREADS, Batch, WideBatch>;
- template <int WT, bool GU, int WW, int NT = THREADS, bool F16 = false>
+ #ifdef STRATA_Q4_LITE
+ template <int NT> using BatchOf = std::conditional_t<NT == 256, WideBatch, Batch>;
+ #else
+@@ -1331,7 +1339,7 @@ template <int WT, bool GU, int WW, int NT = THREADS, bool F16 = false>
  __global__ void __launch_bounds__(NT, NT == THREADS ? 1 : 2)
  native_kernel(const BatchOf<NT> b, const NativeGeom geo, const Tables tb, const uint8_t* __restrict__ act,
                const int32_t* __restrict__ src, uint8_t* __restrict__ out, float* __restrict__ dm) {
@@ -190,7 +225,7 @@ index 44ebe8134..dad4247f1 100644
  #include "moe_fused_iq_body.inc"
  }
  
-@@ -1280,8 +1288,8 @@ template <int WT, bool GU>
+@@ -1342,8 +1350,8 @@ template <int WT, bool GU>
  __global__ void __launch_bounds__(THREADS, 1)
  queued_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_t* __restrict__ act,
                const int32_t* __restrict__ src, uint8_t* __restrict__ out, float* __restrict__ dm) {
@@ -201,7 +236,7 @@ index 44ebe8134..dad4247f1 100644
  #include "moe_fused_iq_body.inc"
  }
  
-@@ -1289,20 +1297,20 @@ template<int WT, bool GU, int Choice=2, int WW=2, int NT=Choice==4 ? 256 : 512,
+@@ -1351,20 +1359,20 @@ template<int WT, bool GU, int Choice=2, int WW=2, int NT=Choice==4 ? 256 : 512,
  __global__ void __launch_bounds__(NT, (Choice==1 || Choice==4) ? 2 : 1)
  whole_stage_kernel(const Batch b,const NativeGeom geo,const Tables tb,const uint8_t* __restrict__ act,
           const int32_t* __restrict__ src,uint8_t* __restrict__ out,float* __restrict__ dm) {
@@ -230,7 +265,7 @@ index 44ebe8134..dad4247f1 100644
  #include "moe_fused_iq_body.inc"
  }
  #endif
-@@ -1364,7 +1372,7 @@ native_ws_kernel(const WideBatch b, const NativeGeom geo, const Tables tb, const
+@@ -1426,7 +1434,7 @@ native_ws_kernel(const WideBatch b, const NativeGeom geo, const Tables tb, const
      constexpr int ACT_LD = NS * AB;
      constexpr int BS = block_bytes(WT);
      constexpr int WT_BYTES = WR * WLDH, ACT_STAGE = TR * AB;
@@ -239,7 +274,7 @@ index 44ebe8134..dad4247f1 100644
      extern __shared__ __align__(16) uint8_t smem[];
      uint8_t* wt = smem;                                         // [SLOTS][WR][WLDH] F16 weights
      uint8_t* stages = smem + WS_SLOTS * WS_KS * WT_BYTES;       // [SLOTS * KS][TR][AB] activations
-@@ -3828,7 +3836,7 @@ void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Ta
+@@ -3922,7 +3930,7 @@ void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Ta
              // place_kernel has finished using fill. No consumer reads it after placement.
              if constexpr (T == T_Q5_K || (!GU && T == T_Q6_K)) {
                  if (grid == 170) {
@@ -248,7 +283,7 @@ index 44ebe8134..dad4247f1 100644
                        ? 2*128*(64+16)+128*(2*80+4)+2*128*224
                        : 2*128*96+128*(3*80+4)+2*128*176;
                      static_assert(bytes<=101376 && 18432<=2*128*(64+16));
-@@ -3857,7 +3865,7 @@ void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Ta
+@@ -3951,7 +3959,7 @@ void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Ta
          }
          if (ww == 2 && schedule.routed_queue) {
              // A specialized kernel needs its own opt-in shared-memory limit.
@@ -258,21 +293,36 @@ index 44ebe8134..dad4247f1 100644
                  const auto status = cudaFuncSetAttribute(queued_kernel<T, GU>,
                                                            cudaFuncAttributeMaxDynamicSharedMemorySize, queued_bytes);
 diff --git a/engine/src/prefill/moe_fused_iq_body.inc b/engine/src/prefill/moe_fused_iq_body.inc
-index 25f811aae..fbc497ffd 100644
+index 4f0d9f032..1feb3fdd1 100644
 --- a/engine/src/prefill/moe_fused_iq_body.inc
 +++ b/engine/src/prefill/moe_fused_iq_body.inc
-@@ -1,25 +1,25 @@
- // Shared body of native_kernel / native_kernel_dm16 (included inline to avoid helper call-frame stack spills).
+@@ -2,39 +2,39 @@
  #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
+ #ifdef STRATA_Q4_LITE
+     // Ada's small routed tile has a 2 x 2 warp layout with two m16 tiles per warp.
+-    constexpr bool TR32 = NT == 128;
 -    constexpr int TR = tile_rows(WW, NT), WR = weight_rows(WW);
+-    constexpr int MW = TR32 ? 2 : WW, MT = TR32 ? 2 : 4, W_STEP = 16 * MT;
++    static constexpr bool TR32 = NT == 128;
 +    static constexpr int TR = tile_rows(WW, NT), WR = weight_rows(WW);
++    static constexpr int MW = TR32 ? 2 : WW, MT = TR32 ? 2 : 4, W_STEP = 16 * MT;
+     static_assert(!TR32 || (WW == 1 && NT == 128 && !F16 && !DM16 && !scheduled && kTileRows == 64));
+     static_assert(WR == MW * W_STEP && TR * MW == NT / 2, "warp mapping must cover both tile dimensions");
+ #else
+-    constexpr bool TR32 = false;
+-    constexpr int TR = tile_rows(WW, NT), WR = weight_rows(WW);
+-    constexpr int MW = WW, MT = 4, W_STEP = 64;
++    static constexpr bool TR32 = false;
++    static constexpr int TR = tile_rows(WW, NT), WR = weight_rows(WW);
++    static constexpr int MW = WW, MT = 4, W_STEP = 64;
+ #endif
      static_assert(2 * WR <= NT, "every decode unit is a thread of the block");
 -    constexpr int WLDX = F16 ? WLDH : WLD;
 -    constexpr int WT_BYTES = WR * WLDX, WS_FLOATS = F16 ? 0 : WR * 4, ACT_STAGE = TR * AB;
--    constexpr bool TWO_PASS = NT != THREADS;   // the two-pass loads (load_unit_l) only in the opt-in NT = 256 kernels
+-    constexpr bool TWO_PASS = NT == 256;   // the two-pass loads (load_unit_l) only in the opt-in NT = 256 kernels
 +    static constexpr int WLDX = F16 ? WLDH : WLD;
 +    static constexpr int WT_BYTES = WR * WLDX, WS_FLOATS = F16 ? 0 : WR * 4, ACT_STAGE = TR * AB;
-+    static constexpr bool TWO_PASS = NT != THREADS;   // the two-pass loads (load_unit_l) only in the opt-in NT = 256 kernels
++    static constexpr bool TWO_PASS = NT == 256;   // the two-pass loads (load_unit_l) only in the opt-in NT = 256 kernels
      static_assert(!(TWO_PASS && WT == T_Q5_0), "the NT = 256 kernels have no Q5_0 form");
      static_assert(!(TWO_PASS && (has_min(WT) || WT == T_Q2_K || WT == T_Q3_K || WT == T_Q8_0 || WT == T_Q6_K || is_tq(WT))), "the NT = 256 kernels have no K-quant / Q5_1 / Q8_0 / Q6_K / trellis form");
 -    constexpr bool SWT = sw_inst(WT, GU, WW, NT, F16) && ASTAGES_DEV == ASTAGES;   // weight staging (see sw_on)
@@ -295,13 +345,19 @@ index 25f811aae..fbc497ffd 100644
 +    static constexpr bool K16 = per16(WT);
      // weight staging (see sw_on): this instance's slots, its activation depth, and a ring at the end of shared memory
 -    constexpr int AST = SWT ? kSwAst : ASTAGES_DEV;
--    constexpr int SW_SPB = sw_spb(WT, GU), SW_SB = sw_slot_bytes(WT, GU), SW_NCH = sw_chunks(WT, GU), SW_ROW = 16 * SW_NCH;
 +    static constexpr int AST = SWT ? kSwAst : ASTAGES_DEV;
+ #ifdef STRATA_Q4_LITE
+-    constexpr int SW_SPB = sw_spb(WT, GU, TR32), SW_SB = sw_slot_bytes(WT, GU);
+-    constexpr int SW_NCH = sw_chunks(WT, GU, TR32), SW_ROW = sw_stride(WT, GU, TR32);
++    static constexpr int SW_SPB = sw_spb(WT, GU, TR32), SW_SB = sw_slot_bytes(WT, GU);
++    static constexpr int SW_NCH = sw_chunks(WT, GU, TR32), SW_ROW = sw_stride(WT, GU, TR32);
+ #else
+-    constexpr int SW_SPB = sw_spb(WT, GU), SW_SB = sw_slot_bytes(WT, GU), SW_NCH = sw_chunks(WT, GU), SW_ROW = 16 * SW_NCH;
 +    static constexpr int SW_SPB = sw_spb(WT, GU), SW_SB = sw_slot_bytes(WT, GU), SW_NCH = sw_chunks(WT, GU), SW_ROW = 16 * SW_NCH;
+ #endif
      static_assert(!SWT || (NS % SW_SPB == 0 && SW_SPB >= AST - 1), "staging: whole slots a row, and deep enough for the ring (a slot is read until two stages after the next copy is issued)");
      static_assert(!SWT || smem_bytes(WT, WW, ASTAGES, NT, F16, GU) <= kSmemOptIn, "staging: the ring does not fit the shared memory a block can get");
-     extern __shared__ __align__(16) uint8_t smem[];
-@@ -54,10 +54,10 @@
+@@ -70,10 +70,10 @@
      const int b_off = (nb0 + 8 * (lm >> 1) + l8) * AB + 16 * (lm & 1);
      // this thread's decode unit (the first 2 WR threads): local weight row ur, sub-block uj of each stage
  #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1200
@@ -315,7 +371,7 @@ index 25f811aae..fbc497ffd 100644
  #endif
      static_assert(!halves || (4 * WR == NT && SW_ROW == 160));
      const bool dec = halves || tid < 2 * WR;
-@@ -100,8 +100,8 @@
+@@ -129,8 +129,8 @@
  #endif
          // gate/up in Q2_0 (64-value blocks): a block per stage, as the down rows read theirs; in Q8_0 (32-value blocks, CUDA
          // STRATA_PF_FUSED_Q8GU=1): two blocks a stage, as the Q8_0 down rows read theirs
@@ -326,7 +382,7 @@ index 25f811aae..fbc497ffd 100644
          auto unit = [&](int s) -> const uint8_t* {                  // the block of stage s's sub-block
              if (B128) return wrow + (s >> 1) * BS;
              if (GU256) return wrow + (s >> 2) * BS;
-@@ -353,7 +353,7 @@
+@@ -382,7 +382,7 @@
  #endif
              uint32_t q[8];
              float s0, s1;
@@ -335,7 +391,7 @@ index 25f811aae..fbc497ffd 100644
                  uint32_t f[raw_words(WT)];
                  kq_lean_expand<WT>(raw, uj, f);
                  convert<WT>(f, sgrid, kv, q, s0, s1);
-@@ -756,7 +756,7 @@
+@@ -785,7 +785,7 @@
          }
  #endif
  #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
@@ -345,10 +401,10 @@ index 25f811aae..fbc497ffd 100644
          constexpr bool COALESCED_EP = false;
  #endif
 diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
-index b6fbe2a4d..ae79e1805 100644
+index 3ad2e1162..88286ba89 100644
 --- a/engine/src/prefill/prefill.cpp
 +++ b/engine/src/prefill/prefill.cpp
-@@ -13025,7 +13025,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
+@@ -13493,7 +13493,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
          if (m.src == nullptr || !pf_on) return true;
          std::vector<Stager::Job> js;
          const bool pdirect = false;   // (STRATA_PREFILL_DIRECT, #1670's other commit, is not ported)

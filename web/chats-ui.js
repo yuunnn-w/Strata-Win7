@@ -40,10 +40,23 @@ function setMessages(next) {
   messages = next;
   if (chat) chat.messages = next;
 }
-function saveChat() {
-  if (!listOn) { store.set("chat", H.cleanMessages(messages)); return; }   // off: one chat, as before
+function saveChat({interrupted = false} = {}) {
+  let clean = H.cleanMessages(messages);
+  if (interrupted && busy && busy.msg === messages.at(-1)) {   // a checkpoint while the answer streams: keep it as interrupted
+    const m = clean.at(-1);
+    if (m && !m.text && !m.reasoning && !m.tools?.length) {
+      clean.pop();
+      if (clean.at(-1)?.role === "user") clean.at(-1).unconfirmed = true;
+    } else if (m && m.fromThinking && !m.text.trim() && !m.tools?.length) { delete m.fromThinking; m.stopped = true; }  // still offers to finish
+    else if (m) {
+      m.stopped = m.interrupted = true;
+      m.meta = tr("chat.interrupted", "Interrupted");
+      if (m.tools) m.tools = m.tools.map((t) => t.state === "running" || t.state === "writing" ? {...t, state: t.state === "running" ? "unknown" : "skipped"} : t);
+    }
+  }
+  if (!listOn) { store.set("chat", clean); return; }   // off: one chat, as before
   chat.time = Date.now();
-  chatStore.put(H.cleanChat(chat));
+  chatStore.put(H.cleanChat({...chat, messages: clean}));
   renderSidebar();
 }
 function stillWriting() { toast("warn", tr("busy.stillWriting", "Still writing"), tr("busy.stopFirst", "Stop the answer first.")); }

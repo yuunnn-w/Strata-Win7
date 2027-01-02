@@ -2,7 +2,7 @@
 
 The Chat, Monitor and About pages are adapted from the MIT-licensed web app that ships with
 Strata (`terminal/serve/web/` in [Niko1221/Strata](https://github.com/Niko1221/Strata),
-v0.2.46, commit `d49c2f150f108c169c270a435c21ba2a6b444217`). The page is served by our Rust
+v0.2.49, commit `3a78c82f1db91b6caccec3d5a8b0a4a284372aa0`). The page is served by our Rust
 server at `/` and `/monitor.html`, with its assets under `/web/`.
 
 `web/` is maintained here rather than copied at build time. Each upstream update is read as a diff
@@ -50,6 +50,19 @@ readable against each other:
     and tool inputs/results; importing an ambiguous legacy file opens a speaker review dialog.
   - Not adopted: upstream's browser draft journal (`drafts.js`) and its tab-locked draft / conflict
     machinery in `chats-ui.js`; this fork keeps its own simpler draft handling.
+- Merged from upstream v0.2.47-49:
+  - `app.css`: the Recent requests table uses tighter cell padding (#11908) so it no longer overflows.
+  - `app.js` + `chats-ui.js`: a streaming answer is checkpointed to the chat list while it is written
+    (on `beforeunload`, `pagehide`, a hidden tab and a short timer), saved as interrupted; a checkpoint with
+    no text yet removes the empty turn and leaves the user turn unconfirmed; the listeners are removed
+    when the turn settles (#11229).
+  - `app.js`: `/health` responses are shape-checked before use (#11573); when the model family changes the
+    thinking control keeps a visible checked radio instead of leaving none selected.
+  - Not adopted: Monitor caller attribution and live queue inspection (#11627) - it needs a server-side
+    caller model (per-request caller identity and queue entries) that this Rust server does not have;
+    the standalone `monitor.html` keeps its own request table. Also not adopted: the Arabic/Swedish/Italian
+    catalogs, and the inline list-line code fence fix (#11203) - this fork's renderer already continues
+    blank-line-separated `1.` lists, and an inline fence on a list line stays text.
 
 ## What Strata-Win7 changes
 

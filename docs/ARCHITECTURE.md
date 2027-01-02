@@ -158,7 +158,7 @@ profiles/*.toml + strata-engine.exe + strata-vision.exe
 - 回退也失败时报告 `fatal: true`，服务和页面不死，磁盘仍是原配置。
 - 写操作共用一把锁，同时只允许一个；`get_engine_config` 返回的 `hash` 可以作为 `expected_hash`
   防止并发覆盖。
-- 可改的键是一个白名单（82 项：引擎/视觉数值、布尔、枚举参数，以及 19 个只允许字符串值的 `engine.env.STRATA_*` 环境变量），
+- 可改的键是一个白名单（97 项：引擎/视觉数值、布尔、枚举参数，以及 34 个只允许字符串值的 `engine.env.STRATA_*` 环境变量），
   模型路径、程序路径、`extra_args`、端口、密钥、网页目录都不在其中。环境变量改的是子进程环境，重启后生效；
   前端给模型读的工具结果按紧凑文本拼装，`get_config_schema` 支持传 `q` 过滤查完整说明，避免条目多时被截断。
 

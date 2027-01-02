@@ -44,8 +44,13 @@ CUDA 12 才有的 launch / graph / driver-entry API。
   `cudaLaunchConfig_t` / `cudaLaunchAttribute` / `cudaLaunchKernelEx` / cluster occupancy 只在
   `__CUDACC__` 下声明，回退实现用 `<<<>>>` 发射。
 - `.cu` 由构建参数 `--pre-include` 注入这个头；宿主 `.cpp`（`session.cpp`、`verify.cpp`、`mtp.cpp`、
-  `vmm.cpp`、`expert_cache.cpp`、`dflash2.cpp`、`remote_experts.cpp`）各只加一行 include。
+  `vmm.cpp`、`expert_cache.cpp`、`dflash2.cpp`、`remote_experts.cpp`、`mtp_chats.cpp`）各只加一行 include。
   这样上游新写的调用点保持 CUDA 12 的写法也能编过，通常不需要再打补丁。
+- CUDA 12 才有的半精度显式舍入名（v0.2.49 起覆盖）：`__hsub2_rn` / `__hmul2_rn` 在 11.x 头文件里没有，
+  兼容头在 `__CUDACC__` 下把它们转发到 11.x 本来就按 .rn 计算的 `__hsub2` / `__hmul2`；
+  `cudaLaunchAttributeCooperative` 与 `cudaLaunchAttributeValue::cooperative` 也补进枚举/结构体。
+  `cudaGraphInstantiateFlagUseNodePriority` 在 11.x 没有节点优先级，兼容头里定义为 0（宿主代码也可见），
+  新调用点直接编译通过、行为等于不开优先级；`verify.cpp` 自己的赋值仍保留 `CUDART_VERSION >= 12000` 守卫。
 - 剩下的个别地方仍然要直接改：`pdl.hpp` 的 host 侧 PDL 路径、`sampler.cu` 的 cluster 采样、
   `qsa_*_attn.cu` 的 `__grid_constant__` 与 lambda 内 constexpr、`fused_gr.cu` 的显式捕获、
   `verify.cpp` 的节点优先级 API。
@@ -55,6 +60,8 @@ CUDA 12 才有的 launch / graph / driver-entry API。
   `kv_fp8x2_to_half2` 的 `__floats2half2_rn` 回退）；`backends/cuda/native_bf16.cuh` 在 `< 11080` 时用
   整数四舍五入转 BF16（与上游 HIP 分支同一个公式）；`core/flag_order.hpp` 补 `#include` 兼容头，因为它用了
   `cudaDriverEntryPointQueryResult` 和四参数 `cudaGetDriverEntryPoint`，被宿主 `.cpp` 间接包含时同样要生效。
+  `prefill/tp2_prefill_q4.cu` 的 `tp2_bf16` 在 `< 11080` 时用整数四舍五入转 BF16（CUDA 11.4 的
+  `__bfloat16_as_ushort` 在 sm_75 设备编译下不存在）。
 
 ### 0002-cxx17-compat
 
@@ -63,8 +70,9 @@ nvcc 11.4 没有 C++20，另外它对 lambda 里引用函数作用域的 `conste
 `static constexpr`（或在非 lambda 路径用 `enum : bool`），需要参与编译期判断的改成模板参数函数。
 
 - `pinned.cu`、`prefill/kernels.cu`、`dense_i8_tc.cu`、`moe_fused_iq_body.inc`、`whole_stage.inc`、
-  `q8_tc_exact_v2.cuh`：核函数作用域的局部 `constexpr` 改 `static constexpr`。新增 `.inc` 或新 kernel
-  wrapper 时把它的作用域常量一起改，否则 `if constexpr` 在 lambda 里会报同一个错。
+  `q8_tc_exact_v2.cuh`、`gdn_wide.cu`（`q8w_kernel` / `q8d_kernel` 的作用域常量）：核函数作用域的局部
+  `constexpr` 改 `static constexpr`。新增 `.inc` 或新 kernel wrapper 时把它的作用域常量一起改，否则
+  `if constexpr` 在 lambda 里会报同一个错。
 - `iq_kernels.cu`：C++20 的模板 lambda 改成 C++17 泛型 lambda 加 `s26_expand` 辅助；`kStageSplit` 改 `static constexpr`。
 - `moe_fused_iq.cu` 与共享的 `.inc`：wrapper（`native_kernel` / `queued_kernel` / `whole_stage_kernel` /
   `native_kernel_dm16`）的 `GU`/`NT`/`F16`/`DM16` 等同样处理，
